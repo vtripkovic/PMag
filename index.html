@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="sr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f6f8">
+  <title>Magacin — evidencija robe</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/qrcode-generator.js" defer></script>
+  <script src="/jsqr.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <main id="auth" class="auth-shell">
+    <section class="auth-card">
+      <a class="brand brand-auth" href="/" aria-label="Magacin, početna">
+        <span class="brand-mark">M</span><span>magacin<span class="brand-dot">.</span></span>
+      </a>
+      <p class="eyebrow">EVIDENCIJA ZALIHA</p>
+      <h1 id="auth-title">Dobro došli</h1>
+      <p id="auth-description" class="muted">Prijavite se na administratorski nalog.</p>
+      <form id="auth-form" class="form-stack">
+        <label id="username-field">Korisničko ime<input name="username" autocomplete="username" required minlength="3" maxlength="40" value="admin"></label>
+        <label id="setup-code-label" class="hidden">Jednokratni kod za podešavanje<input name="setupCode" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{12}" maxlength="12"></label>
+        <label id="password-label">Lozinka<input name="password" type="password" autocomplete="current-password" required></label>
+        <label id="confirm-label" class="hidden">Ponovite lozinku<input name="confirmPassword" type="password" autocomplete="new-password"></label>
+        <button id="auth-submit" class="button button-primary button-wide" type="submit">Prijava</button>
+      </form>
+      <p id="auth-help" class="auth-help">Dostupno samo administratoru magacina.</p>
+    </section>
+  </main>
+
+  <div id="application" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <a class="brand" href="#" data-page="pregled"><span class="brand-mark">M</span><span>magacin<span class="brand-dot">.</span></span></a>
+      <p class="side-label">RADNI PROSTOR</p>
+      <nav class="navigation" aria-label="Glavna navigacija">
+        <button class="nav-link active" data-page="pregled"><span class="nav-icon">⌂</span>Pregled</button>
+        <button class="nav-link" data-page="artikli"><span class="nav-icon">▦</span>Stanje zaliha</button>
+        <button class="nav-link" data-page="prijem"><span class="nav-icon">↓</span>Prijem robe</button>
+        <button class="nav-link" data-page="izdavanje"><span class="nav-icon">↑</span>Izdavanje</button>
+        <button class="nav-link" data-page="istorija"><span class="nav-icon">◷</span>Promet i nalozi</button>
+        <button class="nav-link" data-page="podesavanja"><span class="nav-icon">⚙</span>Podešavanja</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="admin-chip"><span class="admin-avatar">A</span><span><strong>Administrator</strong><small id="admin-name">Prijavljen</small></span></div>
+        <button id="logout" class="logout-button">Odjava <span>↗</span></button>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button mobile-menu" aria-label="Otvori meni">☰</button>
+        <div><p class="eyebrow">UPRAVLJANJE ZALIHAMA</p><h1 id="page-title">Pregled</h1></div>
+        <label class="warehouse-picker">Magacin<select id="warehouse-select" aria-label="Izaberi magacin"></select></label>
+      </header>
+      <div id="page-content" class="page-content"></div>
+      <footer class="footer"><span>Magacin<span class="brand-dot">.</span></span><span id="footer-date"></span></footer>
+    </section>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="print-root" class="print-sheet" aria-hidden="true"></div>
+</body>
+</html>
