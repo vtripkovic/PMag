@@ -28,14 +28,25 @@ Ako se prikaže upozorenje o sertifikatu, nemoj ga zaobilaziti; proveri da li je
 
 ## Rad u aplikaciji
 
-- Dodaj magacine i vrste artikala u „Podešavanja“.
-- U „Stanje zaliha“ napravi artikal sa jedinstvenom šifrom, opisom i lokacijom: red / polica / nivo.
+- Dodaj magacine i vrste artikala u „Podešavanja“. Naziv magacina ili vrste možeš izmeniti bez obzira na stanje zaliha. Magacin ili vrstu možeš obrisati samo kada je ukupno stanje nula; magacin se ne može obrisati ako postoje sačuvani nalozi ili promet.
+- U „Stanje zaliha“ napravi artikal sa jedinstvenom šifrom, opisom, mernom jedinicom (kom, m, kg, g ili l), minimalnom količinom i lokacijom: red / polica / nivo. Minimalna količina se podešava pri kreiranju ili izmeni artikla; podrazumevana vrednost je nula. Artikal sa stanjem nula možeš obrisati. Ako ima istoriju prometa, uklanja se iz aktivnog stanja, a istorijski podaci ostaju sačuvani.
 - U „Stanje zaliha“ je podrazumevano izabrano „Svi magacini“ i prikazani su svi artikli. Izaberi pojedinačni magacin u gornjem izboru da prikažeš samo njegove artikle. Polje za pretragu traži šifru ili opis unutar trenutno izabranog opsega; rezultati iz svih magacina prikazuju i naziv magacina, poziciju i količinu.
-- Šifra artikla je ujedno sadržaj njegovog QR koda. U „Stanje zaliha“ možeš odštampati QR nalepnicu uz svaki artikal ili odštampati sve nalepnice za izabrani magacin. Nalepnica sadrži QR kod, šifru, opis i lokaciju; štampu možeš sačuvati kao PDF.
-- Pri prijemu robe pretraži artikle po šifri ili opisu i izaberi rezultat, umesto da tražiš artikal u padajućoj listi. Podrazumevano su dostupni artikli iz svih magacina; izborom magacina možeš suziti spisak. Prijem se evidentira u magacinu kom izabrani artikal pripada.
-- Za izdavanje izaberi „Kamera uživo“ i usmeri kameru na QR kod ili ručno unesi šifru artikla iz bilo kog magacina. Svako dodavanje stavlja jedan komad u nalog; količinu podešavaš u „Sadržaj naloga“. Jedan nalog može sadržati artikle iz više magacina; količina se skida iz magacina u kom se svaki artikal vodi. Izvorni magacin je prikazan uz stavku u nalogu. Unesi i obavezni broj radnog naloga pre potvrde; prikazuje se u istoriji i CSV prometu. Skeniranje se obrađuje lokalno u pregledaču, bez slanja slike preko mreže.
+- Administrator može da izmeni šifru, vrstu, opis i lokaciju artikla kroz akciju „Izmeni“. Kada su prikazani svi magacini, može se promeniti i magacin artikla.
+- Šifra artikla je ujedno sadržaj njegovog QR koda. U „Stanje zaliha“ možeš odštampati QR nalepnicu uz svaki artikal ili odštampati sve nalepnice za izabrani magacin. U „Podešavanja“ možeš pripremiti etikete samo za artikle koji su trenutno na stanju u svim magacinima. Etikete su 100 × 40 mm, raspoređene po 12 na A4 portrait strani (dve kolone, šest redova); QR kod je levo, a desno su šifra, opis i lokacija. U štampačkom prozoru izaberi čuvanje kao PDF.
+- Pri prijemu robe pretraži artikle po šifri ili opisu i izaberi rezultat, umesto da tražiš artikal u padajućoj listi. Podrazumevano su dostupni artikli iz svih magacina; izborom magacina možeš suziti spisak. Prijem se evidentira u magacinu kom izabrani artikal pripada. Kartica „Artikli ispod minimalne količine“ prikazuje artikle ispod podešenog minimuma i predlaže količinu do tog minimuma; količinu možeš izmeniti i pripremiti nalog za štampu ili čuvanje kao PDF.
+- U tabu „Trebovanje“ korisnik pretražuje delove po šifri ili opisu, ili ih dodaje skeniranjem QR koda. Unosi količine i obavezan broj radnog naloga, pa šalje zahtev magacioneru. Magacioner označava pripremljen zahtev kao spreman, može otkazati pojedinačni artikal ili celo trebovanje pre predaje, a nakon predaje potvrđuje preuzimanje; stanje se umanjuje i izlaz evidentira tek pri potvrdi predaje. Otkazane stavke ostaju vidljive u istoriji, a otkazivanje poslednje aktivne stavke zatvara trebovanje. Zahtevi mogu obuhvatiti artikle iz više magacina, a korisnik može pratiti njihov status.
+- Za zaduživanje alata napravi magacine tačnih naziva „Skladište alata“ i „Neispravan alat“. U tabu „Alat“ administrator dodaje alate i početne količine; zaduženje traži izbor alata i količina, primaoca, lokaciju, posao i broj naloga. Količina se skida sa raspoloživog stanja. Alat se može vratiti u skladište ili prebaciti u „Neispravan alat“ direktno sa stanja ili iz aktivnog zaduženja. Stanje, zaduženja i promene prikazuju se u tabu „Alat“, nezavisno od običnih artikala.
 - „Promet i nalozi“ prikazuje podatke iz svih magacina podrazumevano; izborom magacina možeš suziti prikaz. Izvoz prometa prati isti izbor.
 - CSV izvoz stanja obuhvata trenutno izabrani magacin. Izvoz prometa prati izbor na strani „Promet i nalozi“ i podržava izbor početnog i/ili krajnjeg datuma; izabrani dani su uključeni u rezultat.
+- U „Podešavanja“ → „Uvoz artikala iz CSV-a“ izaberi UTF-8 CSV sa zaglavljem `sifra,magacin,vrsta,opis` (podržani su i engleski nazivi kolona `sku,warehouse,category,description`). Zarez i tačka-zarez se prepoznaju automatski; polja u navodnicima mogu sadržati separator. Nepoznati magacini i vrste se kreiraju. Postojeće šifre se preskaču bez izmene artikla, a rezultat prikazuje duplikate i neispravne redove.
+
+## Korisnički nalozi
+
+- Administrator može da kreira dodatne korisnike u „Podešavanja“ → „Korisnici“.
+- Korisnik se prijavljuje istom prijavnom formom kao administrator, ali ima pristup stranama „Stanje zaliha“ i „Trebovanje“. Evidenciju alata može da pregleda samo administrator.
+- Korisnik vidi stanje iz svih magacina, ne može da bira magacin i ne može da kreira ili menja artikle niti evidentira prijem robe.
+- Korisnik može da kreira trebovanje sa obaveznim brojem radnog naloga i prati da li je zahtev na čekanju, spreman, predat ili otkazan. Magacioner u istom tabu pregleda zahteve, potvrđuje pripremu i predaju, ili otkazuje stavke i cela trebovanja pre predaje; zalihe se ažuriraju tek pri predaji.
+- Raniji nalozi za preuzimanje ostaju prikazani u „Promet i nalozi“; broj novih naloga tamo se resetuje kada administrator otvori taj prikaz.
 
 ## Rezervna kopija
 
