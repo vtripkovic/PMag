@@ -532,7 +532,7 @@ CREATE TABLE IF NOT EXISTS items (
     sku TEXT NOT NULL COLLATE NOCASE UNIQUE,
     description TEXT NOT NULL,
     unit TEXT NOT NULL DEFAULT 'kom' CHECK (unit IN ('kom', 'm', 'kg', 'g', 'l')),
-    minimum_stock INTEGER NOT NULL DEFAULT 0 CHECK (minimum_stock >= 0),
+    minimum_stock REAL NOT NULL DEFAULT 0 CHECK (minimum_stock >= 0),
     row_code TEXT NOT NULL DEFAULT '',
     shelf_code TEXT NOT NULL DEFAULT '',
     level_code TEXT NOT NULL DEFAULT '',
@@ -548,7 +548,7 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE TABLE IF NOT EXISTS order_lines (
     order_id INTEGER NOT NULL REFERENCES orders(id),
     item_id INTEGER NOT NULL REFERENCES items(id),
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    quantity REAL NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (order_id, item_id)
 );
 CREATE TABLE IF NOT EXISTS requisitions (
@@ -565,7 +565,7 @@ CREATE TABLE IF NOT EXISTS requisitions (
 CREATE TABLE IF NOT EXISTS requisition_lines (
     requisition_id INTEGER NOT NULL REFERENCES requisitions(id),
     item_id INTEGER NOT NULL REFERENCES items(id),
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    quantity REAL NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (requisition_id, item_id)
 );
 CREATE TABLE IF NOT EXISTS movements (
@@ -573,7 +573,7 @@ CREATE TABLE IF NOT EXISTS movements (
     warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
     item_id INTEGER NOT NULL REFERENCES items(id),
     kind TEXT NOT NULL CHECK (kind IN ('IN', 'OUT')),
-    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    quantity REAL NOT NULL CHECK (quantity > 0),
     note TEXT NOT NULL DEFAULT '',
     order_id INTEGER REFERENCES orders(id),
     created_at TEXT NOT NULL
@@ -582,6 +582,7 @@ CREATE TABLE IF NOT EXISTS tools (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sku TEXT NOT NULL COLLATE NOCASE UNIQUE,
     name TEXT NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tool_stock (
@@ -652,7 +653,11 @@ if (@($itemColumns | Where-Object { $_.name -eq 'unit' }).Count -eq 0) {
     [WarehouseSqlite]::Execute("ALTER TABLE items ADD COLUMN unit TEXT NOT NULL DEFAULT 'kom' CHECK (unit IN ('kom', 'm', 'kg', 'g', 'l'));")
 }
 if (@($itemColumns | Where-Object { $_.name -eq 'minimum_stock' }).Count -eq 0) {
-    [WarehouseSqlite]::Execute('ALTER TABLE items ADD COLUMN minimum_stock INTEGER NOT NULL DEFAULT 0 CHECK (minimum_stock >= 0);')
+    [WarehouseSqlite]::Execute('ALTER TABLE items ADD COLUMN minimum_stock REAL NOT NULL DEFAULT 0 CHECK (minimum_stock >= 0);')
+}
+$toolColumns = Get-QueryRows 'PRAGMA table_info(tools)'
+if (@($toolColumns | Where-Object { $_.name -eq 'is_deleted' }).Count -eq 0) {
+    [WarehouseSqlite]::Execute("ALTER TABLE tools ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1));")
 }
 $requisitionColumns = Get-QueryRows 'PRAGMA table_info(requisitions)'
 if (@($requisitionColumns | Where-Object { $_.name -eq 'cancelled_at' }).Count -eq 0) {
@@ -704,6 +709,32 @@ function Get-BodyNumber($Body, [string]$Name, [int]$Minimum = 1) {
     return $value
 }
 
+function Get-BodyQuantity($Body, [string]$Name, [decimal]$Minimum = 0.1, [string]$Unit = '') {
+    $value = [decimal]0
+    $valueText = [Convert]::ToString($Body.$Name, [Globalization.CultureInfo]::InvariantCulture)
+    if (-not [decimal]::TryParse($valueText, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$value)) {
+        throw [System.ArgumentException]::new("$Name mora biti ispravna brojčana vrednost.")
+    }
+    if ($value -lt $Minimum -or ($Unit -eq 'kom' -and [decimal]::Truncate($value) -ne $value) -or ($Unit -ne 'kom' -and [decimal]::Round($value, 1) -ne $value)) {
+        $precisionRule = if ($Unit -eq 'kom') { 'mora biti ceo broj' } else { 'može imati najviše jednu decimalu' }
+        throw [System.ArgumentException]::new("$Name mora biti najmanje $Minimum i $precisionRule.")
+    }
+    return $value
+}
+
+function ConvertTo-StockDecimal([AllowNull()][object]$Value) {
+    $number = [decimal]0
+    $text = [Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture)
+    if (-not [decimal]::TryParse($text, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) {
+        throw [System.InvalidOperationException]::new('Vrednost količine u bazi nije ispravna.')
+    }
+    return $number
+}
+
+function Get-SqlNumber([decimal]$Value) {
+    return $Value.ToString([Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Get-SessionToken($Request) {
     $cookie = $Request.Cookies['wh_session']
     if ($null -eq $cookie) { return $null }
@@ -753,7 +784,7 @@ function Get-StockSql([string]$WarehouseClause = '') {
     return @"
 SELECT i.id, i.warehouse_id, i.category_id, COALESCE(c.name, '') AS category,
        i.sku, i.description, i.unit, i.minimum_stock, i.row_code, i.shelf_code, i.level_code, i.created_at,
-       COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0) AS stock
+       ROUND(COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0), 1) AS stock
 FROM items i
 LEFT JOIN categories c ON c.id = i.category_id
 LEFT JOIN movements m ON m.item_id = i.id
@@ -883,8 +914,8 @@ function Invoke-Api($Context) {
     }
 
     if ($method -eq 'GET' -and $path -eq '/api/data') {
-        $warehouses = Get-QueryRows "SELECT w.id, w.name, w.created_at, (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id) AS item_count, (SELECT COUNT(*) FROM orders o WHERE o.warehouse_id = w.id) AS order_count, (SELECT COUNT(*) FROM orders o WHERE o.warehouse_id = w.id) + (SELECT COUNT(*) FROM movements m WHERE m.warehouse_id = w.id) + (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id AND (EXISTS (SELECT 1 FROM movements m WHERE m.item_id = i.id) OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.item_id = i.id) OR EXISTS (SELECT 1 FROM requisition_lines rl WHERE rl.item_id = i.id))) + (SELECT COUNT(*) FROM requisition_lines rl JOIN items ri ON ri.id = rl.item_id WHERE ri.warehouse_id = w.id) + (SELECT COUNT(*) FROM tool_stock ts WHERE ts.warehouse_id = w.id) + (SELECT COUNT(*) FROM tool_movements tm WHERE tm.source_warehouse_id = w.id OR tm.destination_warehouse_id = w.id) AS history_count, (SELECT COALESCE(SUM(ts.quantity), 0) FROM tool_stock ts WHERE ts.warehouse_id = w.id) AS tool_stock, (SELECT COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0) FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.warehouse_id = w.id AND i.is_deleted = 0) AS stock FROM warehouses w ORDER BY w.name COLLATE NOCASE"
-        $categories = Get-QueryRows "SELECT c.id, c.name, (SELECT COUNT(*) FROM items i WHERE i.category_id = c.id) AS item_count, (SELECT COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0) FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.category_id = c.id AND i.is_deleted = 0) AS stock FROM categories c ORDER BY c.name COLLATE NOCASE"
+        $warehouses = Get-QueryRows "SELECT w.id, w.name, w.created_at, (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id) AS item_count, (SELECT COUNT(*) FROM orders o WHERE o.warehouse_id = w.id) AS order_count, (SELECT COUNT(*) FROM orders o WHERE o.warehouse_id = w.id) + (SELECT COUNT(*) FROM movements m WHERE m.warehouse_id = w.id) + (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id AND (EXISTS (SELECT 1 FROM movements m WHERE m.item_id = i.id) OR EXISTS (SELECT 1 FROM order_lines ol WHERE ol.item_id = i.id) OR EXISTS (SELECT 1 FROM requisition_lines rl WHERE rl.item_id = i.id))) + (SELECT COUNT(*) FROM requisition_lines rl JOIN items ri ON ri.id = rl.item_id WHERE ri.warehouse_id = w.id) + (SELECT COUNT(*) FROM tool_stock ts WHERE ts.warehouse_id = w.id) + (SELECT COUNT(*) FROM tool_movements tm WHERE tm.source_warehouse_id = w.id OR tm.destination_warehouse_id = w.id) AS history_count, (SELECT COALESCE(SUM(ts.quantity), 0) FROM tool_stock ts WHERE ts.warehouse_id = w.id) AS tool_stock, (SELECT ROUND(COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0), 1) FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.warehouse_id = w.id AND i.is_deleted = 0) AS stock FROM warehouses w ORDER BY w.name COLLATE NOCASE"
+        $categories = Get-QueryRows "SELECT c.id, c.name, (SELECT COUNT(*) FROM items i WHERE i.category_id = c.id) AS item_count, (SELECT ROUND(COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0), 1) FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.category_id = c.id AND i.is_deleted = 0) AS stock FROM categories c ORDER BY c.name COLLATE NOCASE"
         $items = Get-QueryRows (Get-StockSql)
         $sessionToken = Get-SessionToken $request
         $sessionUser = $script:SessionUsers[$sessionToken]
@@ -903,7 +934,7 @@ function Invoke-Api($Context) {
         $toolMovements = @()
         if ($toolWarehouseId -gt 0) {
             $defectiveStockSql = if ($defectiveWarehouseId -gt 0) { "(SELECT COALESCE(quantity, 0) FROM tool_stock WHERE tool_id = t.id AND warehouse_id = $defectiveWarehouseId)" } else { '0' }
-            $tools = Get-QueryRows "SELECT t.id, t.sku, t.name, COALESCE((SELECT quantity FROM tool_stock WHERE tool_id = t.id AND warehouse_id = $toolWarehouseId), 0) AS available_stock, COALESCE($defectiveStockSql, 0) AS defective_stock FROM tools t ORDER BY t.sku COLLATE NOCASE"
+            $tools = Get-QueryRows "SELECT t.id, t.sku, t.name, COALESCE((SELECT quantity FROM tool_stock WHERE tool_id = t.id AND warehouse_id = $toolWarehouseId), 0) AS available_stock, COALESCE($defectiveStockSql, 0) AS defective_stock FROM tools t WHERE t.is_deleted = 0 ORDER BY t.sku COLLATE NOCASE"
             $issues = Get-QueryRows "SELECT h.id AS issue_id, h.created_at, h.created_by, h.recipient, h.location, h.job, h.work_order_number, l.tool_id, l.quantity, l.outstanding_quantity, t.sku, t.name FROM tool_issues h JOIN tool_issue_lines l ON l.issue_id = h.id JOIN tools t ON t.id = l.tool_id WHERE l.outstanding_quantity > 0 ORDER BY h.id DESC, t.sku COLLATE NOCASE LIMIT 500"
             $toolMovements = Get-QueryRows "SELECT m.id, m.kind, CASE m.kind WHEN 'ISSUE' THEN 'Zaduženje' WHEN 'RETURN' THEN 'Povrat' WHEN 'DEFECTIVE' THEN 'Neispravan alat' ELSE 'Dopuna' END AS kind_label, m.quantity, m.note, m.created_by, m.created_at, t.sku, t.name, COALESCE(source.name, '') AS source_name, COALESCE(destination.name, '') AS destination_name FROM tool_movements m JOIN tools t ON t.id = m.tool_id LEFT JOIN warehouses source ON source.id = m.source_warehouse_id LEFT JOIN warehouses destination ON destination.id = m.destination_warehouse_id ORDER BY m.id DESC LIMIT 100"
         }
@@ -947,6 +978,46 @@ function Invoke-Api($Context) {
             throw
         }
         Write-Json $response 201 @{ id = $toolId; sku = $sku }
+        return
+    }
+
+    if (($method -eq 'PUT' -or $method -eq 'DELETE') -and $path -match '^/api/tools/([0-9]+)$') {
+        if (-not (Test-AdminSession $request)) { throw [System.ArgumentException]::new('Pristup je dozvoljen samo administratoru.') }
+        $toolId = 0
+        if (-not [int]::TryParse($Matches[1], [ref]$toolId) -or $toolId -lt 1) { throw [System.ArgumentException]::new('ID alata nije ispravan.') }
+        $tool = Get-QueryRows "SELECT id, sku, name, is_deleted FROM tools WHERE id = $toolId"
+        if ($tool.Count -ne 1 -or [int]$tool[0].is_deleted -eq 1) { throw [System.ArgumentException]::new('Alat nije pronađen.') }
+
+        if ($method -eq 'DELETE') {
+            $activeIssueLines = Get-QueryRows "SELECT COUNT(*) AS count FROM tool_issue_lines WHERE tool_id = $toolId AND outstanding_quantity > 0"
+            if ([int]$activeIssueLines[0].count -gt 0) {
+                throw [System.ArgumentException]::new('Alat se ne može obrisati dok postoji aktivno zaduženje.')
+            }
+            [WarehouseSqlite]::Execute('BEGIN IMMEDIATE;')
+            try {
+                [WarehouseSqlite]::Execute("DELETE FROM tool_stock WHERE tool_id = $toolId;")
+                [WarehouseSqlite]::Execute("UPDATE tools SET is_deleted = 1 WHERE id = $toolId;")
+                [WarehouseSqlite]::Execute('COMMIT;')
+            }
+            catch {
+                try { [WarehouseSqlite]::Execute('ROLLBACK;') }
+                catch { Write-Host "Tool deletion rollback failed: $($_.Exception.Message)" -ForegroundColor Red }
+                throw
+            }
+            Write-Json $response 200 @{ ok = $true }
+            return
+        }
+
+        $body = Get-RequestBody $request
+        $sku = ([string]$body.sku).Trim()
+        $name = ([string]$body.name).Trim()
+        if ($sku -notmatch '^[A-Za-z0-9._/-]{1,60}$') { throw [System.ArgumentException]::new('Šifra alata mora imati 1 do 60 dozvoljenih znakova.') }
+        if ($name.Length -lt 2 -or $name.Length -gt 120) { throw [System.ArgumentException]::new('Naziv alata mora imati 2 do 120 znakova.') }
+        if ((Get-QueryRows "SELECT id FROM tools WHERE sku = $(Get-SqlValue $sku) AND id <> $toolId").Count -gt 0) {
+            throw [System.ArgumentException]::new('Šifra alata već postoji.')
+        }
+        [WarehouseSqlite]::Execute("UPDATE tools SET sku = $(Get-SqlValue $sku), name = $(Get-SqlValue $name) WHERE id = $toolId;")
+        Write-Json $response 200 @{ id = $toolId; sku = $sku; name = $name }
         return
     }
 
@@ -1133,8 +1204,8 @@ function Invoke-Api($Context) {
         if ($method -eq 'DELETE') {
             [WarehouseSqlite]::Execute('BEGIN IMMEDIATE;')
             try {
-                $stock = Get-QueryRows "SELECT COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0) AS quantity FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.$foreignKey = $entityId AND i.is_deleted = 0"
-                if ([int]$stock[0].quantity -ne 0) {
+                $stock = Get-QueryRows "SELECT ROUND(COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0), 1) AS quantity FROM items i LEFT JOIN movements m ON m.item_id = i.id WHERE i.$foreignKey = $entityId AND i.is_deleted = 0"
+                if ((ConvertTo-StockDecimal $stock[0].quantity) -ne 0) {
                     throw [System.ArgumentException]::new('Stavka moze da se obrise samo kada je stanje nula.')
                 }
                 if ($entityType -eq 'warehouses') {
@@ -1233,7 +1304,7 @@ function Invoke-Api($Context) {
         $sku = ([string]$body.sku).Trim()
         $description = ([string]$body.description).Trim()
         $unit = if ([string]$body.unit) { [string]$body.unit } else { 'kom' }
-        $minimumStock = if ($null -ne $body.minimumStock) { Get-BodyNumber $body 'minimumStock' 0 } else { 0 }
+        $minimumStock = if ($null -ne $body.minimumStock) { Get-BodyQuantity $body 'minimumStock' 0 $unit } else { [decimal]0 }
         if ($sku -notmatch '^[A-Za-z0-9._/-]{1,60}$') { throw [System.ArgumentException]::new('Code must contain 1 to 60 letters, digits, dots, dashes or slashes.') }
         if ($description.Length -lt 2 -or $description.Length -gt 240) { throw [System.ArgumentException]::new('Description must be 2 to 240 characters long.') }
         if ($unit -cnotin @('kom', 'm', 'kg', 'g', 'l')) { throw [System.ArgumentException]::new('Merna jedinica nije ispravna.') }
@@ -1249,7 +1320,7 @@ function Invoke-Api($Context) {
         $shelf = ([string]$body.shelf).Trim()
         $level = ([string]$body.level).Trim()
         $now = [DateTimeOffset]::UtcNow.ToString('o')
-        $sql = "INSERT INTO items (warehouse_id, category_id, sku, description, unit, minimum_stock, row_code, shelf_code, level_code, created_at) VALUES ($warehouseId, $categoryId, $(Get-SqlValue $sku), $(Get-SqlValue $description), $(Get-SqlValue $unit), $minimumStock, $(Get-SqlValue $row), $(Get-SqlValue $shelf), $(Get-SqlValue $level), $(Get-SqlValue $now));"
+        $sql = "INSERT INTO items (warehouse_id, category_id, sku, description, unit, minimum_stock, row_code, shelf_code, level_code, created_at) VALUES ($warehouseId, $categoryId, $(Get-SqlValue $sku), $(Get-SqlValue $description), $(Get-SqlValue $unit), $(Get-SqlNumber $minimumStock), $(Get-SqlValue $row), $(Get-SqlValue $shelf), $(Get-SqlValue $level), $(Get-SqlValue $now));"
         [WarehouseSqlite]::Execute($sql)
         Write-Json $response 201 @{ id = [WarehouseSqlite]::LastInsertId(); sku = $sku }
         return
@@ -1333,16 +1404,16 @@ function Invoke-Api($Context) {
             throw [System.ArgumentException]::new('Artikal nije pronadjen.')
         }
         $body = Get-RequestBody $request
+        $unit = if ([string]$body.unit) { [string]$body.unit } else { 'kom' }
         $minimumStock = if ($null -ne $body.minimumStock) {
-            Get-BodyNumber $body 'minimumStock' 0
+            Get-BodyQuantity $body 'minimumStock' 0 $unit
         } else {
             $currentItem = Get-QueryRows "SELECT minimum_stock FROM items WHERE id = $itemId"
-            [int]$currentItem[0].minimum_stock
+            ConvertTo-StockDecimal $currentItem[0].minimum_stock
         }
         $warehouseId = Get-BodyNumber $body 'warehouseId'
         $sku = ([string]$body.sku).Trim()
         $description = ([string]$body.description).Trim()
-        $unit = if ([string]$body.unit) { [string]$body.unit } else { 'kom' }
         if ($sku -notmatch '^[A-Za-z0-9._/-]{1,60}$') { throw [System.ArgumentException]::new('Sifra mora imati 1 do 60 slova, brojeva, tacaka, crtica ili kosih crta.') }
         if ($description.Length -lt 2 -or $description.Length -gt 240) { throw [System.ArgumentException]::new('Opis mora imati 2 do 240 znakova.') }
         if ($unit -cnotin @('kom', 'm', 'kg', 'g', 'l')) { throw [System.ArgumentException]::new('Merna jedinica nije ispravna.') }
@@ -1360,7 +1431,7 @@ function Invoke-Api($Context) {
         $row = ([string]$body.row).Trim()
         $shelf = ([string]$body.shelf).Trim()
         $level = ([string]$body.level).Trim()
-        [WarehouseSqlite]::Execute("UPDATE items SET warehouse_id = $warehouseId, category_id = $categoryId, sku = $(Get-SqlValue $sku), description = $(Get-SqlValue $description), unit = $(Get-SqlValue $unit), minimum_stock = $minimumStock, row_code = $(Get-SqlValue $row), shelf_code = $(Get-SqlValue $shelf), level_code = $(Get-SqlValue $level) WHERE id = $itemId;")
+        [WarehouseSqlite]::Execute("UPDATE items SET warehouse_id = $warehouseId, category_id = $categoryId, sku = $(Get-SqlValue $sku), description = $(Get-SqlValue $description), unit = $(Get-SqlValue $unit), minimum_stock = $(Get-SqlNumber $minimumStock), row_code = $(Get-SqlValue $row), shelf_code = $(Get-SqlValue $shelf), level_code = $(Get-SqlValue $level) WHERE id = $itemId;")
         Write-Json $response 200 @{ id = $itemId; sku = $sku }
         return
     }
@@ -1375,7 +1446,7 @@ function Invoke-Api($Context) {
         try {
             $item = Get-QueryRows (Get-StockSql "WHERE i.id = $itemId")
             if ($item.Count -ne 1) { throw [System.ArgumentException]::new('Artikal nije pronadjen.') }
-            if ([int]$item[0].stock -gt 0) {
+            if ((ConvertTo-StockDecimal $item[0].stock) -gt 0) {
                 throw [System.ArgumentException]::new('Artikal ne moze biti obrisan dok ima zaliha.')
             }
             $openRequisitionCount = Get-QueryRows "SELECT COUNT(*) AS count FROM requisition_lines rl JOIN requisitions r ON r.id = rl.requisition_id WHERE rl.item_id = $itemId AND r.status <> 'HANDED_OVER' AND r.cancelled_at IS NULL AND rl.cancelled_at IS NULL"
@@ -1407,21 +1478,23 @@ function Invoke-Api($Context) {
         if (-not (Test-AdminSession $request)) { throw [System.ArgumentException]::new('Pristup je dozvoljen samo administratoru.') }
         $body = Get-RequestBody $request
         $itemId = Get-BodyNumber $body 'itemId'
-        $quantity = Get-BodyNumber $body 'quantity'
         $allWarehouses = [string]$body.warehouseId -eq '__all__'
         if ($allWarehouses) {
-            $items = Get-QueryRows "SELECT id, warehouse_id FROM items WHERE id = $itemId AND is_deleted = 0"
+            $items = Get-QueryRows "SELECT id, warehouse_id, unit FROM items WHERE id = $itemId AND is_deleted = 0"
             if ($items.Count -ne 1) { throw [System.ArgumentException]::new('Item not found in any warehouse.') }
         }
         else {
             $warehouseId = Get-BodyNumber $body 'warehouseId'
-            $items = Get-QueryRows "SELECT id, warehouse_id FROM items WHERE id = $itemId AND warehouse_id = $warehouseId AND is_deleted = 0"
+            $items = Get-QueryRows "SELECT id, warehouse_id, unit FROM items WHERE id = $itemId AND warehouse_id = $warehouseId AND is_deleted = 0"
             if ($items.Count -ne 1) { throw [System.ArgumentException]::new('Item not found in the selected warehouse.') }
         }
+        $unit = [string]$items[0].unit
+        $minimumQuantity = if ($unit -eq 'kom') { [decimal]1 } else { [decimal]0.1 }
+        $quantity = Get-BodyQuantity $body 'quantity' $minimumQuantity $unit
         $sourceWarehouseId = [int]$items[0].warehouse_id
         $now = [DateTimeOffset]::UtcNow.ToString('o')
         $note = ([string]$body.note).Trim()
-        [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, created_at) VALUES ($sourceWarehouseId, $itemId, 'IN', $quantity, $(Get-SqlValue $note), $(Get-SqlValue $now));")
+        [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, created_at) VALUES ($sourceWarehouseId, $itemId, 'IN', $(Get-SqlNumber $quantity), $(Get-SqlValue $note), $(Get-SqlValue $now));")
         Write-Json $response 201 @{ ok = $true }
         return
     }
@@ -1463,7 +1536,11 @@ function Invoke-Api($Context) {
         $lines = @{}
         foreach ($line in $body.items) {
             $itemId = Get-BodyNumber $line 'itemId'
-            $quantity = Get-BodyNumber $line 'quantity'
+            $item = Get-QueryRows "SELECT unit FROM items WHERE id = $itemId AND is_deleted = 0"
+            if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Artikal #$itemId nije pronađen u evidenciji.") }
+            $unit = [string]$item[0].unit
+            $minimumQuantity = if ($unit -eq 'kom') { [decimal]1 } else { [decimal]0.1 }
+            $quantity = Get-BodyQuantity $line 'quantity' $minimumQuantity $unit
             if ($lines.ContainsKey([string]$itemId)) { throw [System.ArgumentException]::new('Svaki artikal može biti naveden samo jednom u trebovanju.') }
             $lines[[string]$itemId] = $quantity
         }
@@ -1481,8 +1558,8 @@ function Invoke-Api($Context) {
             $requisitionId = [WarehouseSqlite]::LastInsertId()
             foreach ($key in $lines.Keys) {
                 $itemId = [int]$key
-                $quantity = [int]$lines[$key]
-                [WarehouseSqlite]::Execute("INSERT INTO requisition_lines (requisition_id, item_id, quantity) VALUES ($requisitionId, $itemId, $quantity);")
+                $quantity = ConvertTo-StockDecimal $lines[$key]
+                [WarehouseSqlite]::Execute("INSERT INTO requisition_lines (requisition_id, item_id, quantity) VALUES ($requisitionId, $itemId, $(Get-SqlNumber $quantity));")
             }
             [WarehouseSqlite]::Execute('COMMIT;')
         }
@@ -1584,9 +1661,10 @@ function Invoke-Api($Context) {
                 $itemId = [int]$line.item_id
                 $item = Get-QueryRows (Get-StockSql "WHERE i.id = $itemId")
                 if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Artikal $($line.sku) više nije aktivan u evidenciji.") }
-                $reserved = Get-QueryRows "SELECT COALESCE(SUM(rl.quantity), 0) AS quantity FROM requisition_lines rl JOIN requisitions r ON r.id = rl.requisition_id WHERE rl.item_id = $itemId AND r.status = 'READY' AND r.cancelled_at IS NULL AND rl.cancelled_at IS NULL AND r.id <> $requisitionId"
-                $available = [int]$item[0].stock - [int]$reserved[0].quantity
-                if ($available -lt [int]$line.quantity) {
+                $reserved = Get-QueryRows "SELECT ROUND(COALESCE(SUM(rl.quantity), 0), 1) AS quantity FROM requisition_lines rl JOIN requisitions r ON r.id = rl.requisition_id WHERE rl.item_id = $itemId AND r.status = 'READY' AND r.cancelled_at IS NULL AND rl.cancelled_at IS NULL AND r.id <> $requisitionId"
+                $available = (ConvertTo-StockDecimal $item[0].stock) - (ConvertTo-StockDecimal $reserved[0].quantity)
+                $requiredQuantity = ConvertTo-StockDecimal $line.quantity
+                if ($available -lt $requiredQuantity) {
                     throw [System.ArgumentException]::new("Nema dovoljno neraspoređenih zaliha za $($line.sku). Dostupno: $available, potrebno: $($line.quantity).")
                 }
             }
@@ -1600,10 +1678,10 @@ function Invoke-Api($Context) {
                 $note = "Trebovanje #$requisitionId, RN $workOrderNumber, predato korisniku $createdBy"
                 foreach ($line in $lines) {
                     $itemId = [int]$line.item_id
-                    $quantity = [int]$line.quantity
+                    $quantity = ConvertTo-StockDecimal $line.quantity
                     $item = Get-QueryRows (Get-StockSql "WHERE i.id = $itemId")
                     $sourceWarehouseId = [int]$item[0].warehouse_id
-                    [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, created_at) VALUES ($sourceWarehouseId, $itemId, 'OUT', $quantity, $(Get-SqlValue $note), $(Get-SqlValue $now));")
+                    [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, created_at) VALUES ($sourceWarehouseId, $itemId, 'OUT', $(Get-SqlNumber $quantity), $(Get-SqlValue $note), $(Get-SqlValue $now));")
                 }
                 $handedOverBy = Get-SqlValue ([string]$sessionUser.username)
                 [WarehouseSqlite]::Execute("UPDATE requisitions SET status = 'HANDED_OVER', handed_over_at = $(Get-SqlValue $now), handed_over_by = $handedOverBy WHERE id = $requisitionId AND status = 'READY';")
@@ -1631,7 +1709,11 @@ function Invoke-Api($Context) {
         if ($null -eq $body.items) { throw [System.ArgumentException]::new('An order must include at least one item.') }
         foreach ($line in $body.items) {
             $itemId = Get-BodyNumber $line 'itemId'
-            $quantity = Get-BodyNumber $line 'quantity'
+            $item = Get-QueryRows "SELECT unit FROM items WHERE id = $itemId AND is_deleted = 0"
+            if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Item #$itemId not found in any warehouse.") }
+            $unit = [string]$item[0].unit
+            $minimumQuantity = if ($unit -eq 'kom') { [decimal]1 } else { [decimal]0.1 }
+            $quantity = Get-BodyQuantity $line 'quantity' $minimumQuantity $unit
             if ($lines.ContainsKey([string]$itemId)) { throw [System.ArgumentException]::new('Each item may only appear once in an order.') }
             $lines[[string]$itemId] = $quantity
         }
@@ -1643,7 +1725,7 @@ function Invoke-Api($Context) {
                 $itemId = [int]$key
                 $item = Get-QueryRows ((Get-StockSql "WHERE i.id = $itemId"))
                 if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Item #$itemId not found in any warehouse.") }
-                if ([int]$item[0].stock -lt [int]$lines[$key]) { throw [System.ArgumentException]::new("Insufficient stock for $($item[0].sku). Available: $($item[0].stock).") }
+                if ((ConvertTo-StockDecimal $item[0].stock) -lt (ConvertTo-StockDecimal $lines[$key])) { throw [System.ArgumentException]::new("Insufficient stock for $($item[0].sku). Available: $($item[0].stock).") }
                 $orderItems[$key] = $item[0]
             }
             $sessionUser = Get-CurrentSessionUser $request
@@ -1653,11 +1735,11 @@ function Invoke-Api($Context) {
             $orderId = [WarehouseSqlite]::LastInsertId()
             foreach ($key in $lines.Keys) {
                 $itemId = [int]$key
-                $quantity = [int]$lines[$key]
+                $quantity = ConvertTo-StockDecimal $lines[$key]
                 $sourceWarehouseId = [int]$orderItems[$key].warehouse_id
-                [WarehouseSqlite]::Execute("INSERT INTO order_lines (order_id, item_id, quantity) VALUES ($orderId, $itemId, $quantity);")
+                [WarehouseSqlite]::Execute("INSERT INTO order_lines (order_id, item_id, quantity) VALUES ($orderId, $itemId, $(Get-SqlNumber $quantity));")
                 $orderNote = "Order #$orderId"
-                [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, order_id, created_at) VALUES ($sourceWarehouseId, $itemId, 'OUT', $quantity, $(Get-SqlValue $orderNote), $orderId, $(Get-SqlValue $now));")
+                [WarehouseSqlite]::Execute("INSERT INTO movements (warehouse_id, item_id, kind, quantity, note, order_id, created_at) VALUES ($sourceWarehouseId, $itemId, 'OUT', $(Get-SqlNumber $quantity), $(Get-SqlValue $orderNote), $orderId, $(Get-SqlValue $now));")
             }
             [WarehouseSqlite]::Execute('COMMIT;')
         }
@@ -1676,7 +1758,7 @@ function Invoke-Api($Context) {
             $warehouseId = Get-WarehouseId $request
             $orderFilter = "o.warehouse_id = $warehouseId OR EXISTS (SELECT 1 FROM order_lines related_line JOIN items related_item ON related_item.id = related_line.item_id WHERE related_line.order_id = o.id AND related_item.warehouse_id = $warehouseId)"
         }
-        $orders = Get-QueryRows "SELECT o.id, o.work_order_number, o.created_by, o.is_read, o.created_at, COUNT(ol.item_id) AS line_count, COALESCE(SUM(ol.quantity), 0) AS unit_count, GROUP_CONCAT(DISTINCT w.name) AS warehouse_names FROM orders o JOIN order_lines ol ON ol.order_id = o.id JOIN items i ON i.id = ol.item_id JOIN warehouses w ON w.id = i.warehouse_id WHERE ($orderFilter) GROUP BY o.id ORDER BY o.id DESC LIMIT 100"
+        $orders = Get-QueryRows "SELECT o.id, o.work_order_number, o.created_by, o.is_read, o.created_at, COUNT(ol.item_id) AS line_count, ROUND(COALESCE(SUM(ol.quantity), 0), 1) AS unit_count, GROUP_CONCAT(DISTINCT w.name) AS warehouse_names FROM orders o JOIN order_lines ol ON ol.order_id = o.id JOIN items i ON i.id = ol.item_id JOIN warehouses w ON w.id = i.warehouse_id WHERE ($orderFilter) GROUP BY o.id ORDER BY o.id DESC LIMIT 100"
         Write-Json $response 200 @{ orders = $orders }
         return
     }

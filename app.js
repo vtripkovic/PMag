@@ -46,6 +46,13 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[char]));
   const number = (value) => Number(value || 0);
+  const roundQuantity = (value) => Math.round((number(value) + Number.EPSILON) * 10) / 10;
+  const formatQuantity = (value, unit = 'kom') => unit === 'kom'
+    ? String(Math.round(number(value)))
+    : String(roundQuantity(value));
+  const isValidQuantity = (value, unit) => Number.isFinite(value)
+    && value >= (unit === 'kom' ? 1 : 0.1)
+    && (unit === 'kom' ? Number.isInteger(value) : Math.abs(value * 10 - Math.round(value * 10)) < 1e-8);
   const currentWarehouse = () => state.warehouses.find((warehouse) => String(warehouse.id) === String(state.warehouseId));
   const currentItems = () => state.items.filter((item) => String(item.warehouse_id) === String(state.warehouseId));
   const receiptItems = () => state.receiptAllWarehouses ? state.items : currentItems();
@@ -73,9 +80,9 @@
       Number(input.value)
     ]));
     const orderItems = items.map((item) => ({ ...item, purchase_quantity: quantities.get(String(item.id)) }));
-    const invalidItem = orderItems.find((item) => !Number.isInteger(item.purchase_quantity) || item.purchase_quantity < 1);
+    const invalidItem = orderItems.find((item) => !isValidQuantity(item.purchase_quantity, item.unit));
     if (invalidItem) {
-      showToast(`Unesi ispravnu količinu za poručivanje artikla ${invalidItem.sku}.`, true);
+      showToast(`Unesi količinu za poručivanje artikla ${invalidItem.sku} u skladu sa mernom jedinicom.`, true);
       $(`[data-purchase-quantity="${invalidItem.id}"]`)?.focus();
       return;
     }
@@ -256,6 +263,17 @@
       state.movements = movementData.movements || [];
       state.orders = orderData.orders || [];
       if (state.role === 'admin' && state.page === 'istorija') {
+        try {
+          const requisitionData = await api('/api/requisitions');
+          state.requisitions = requisitionData.requisitions || [];
+          state.requisitionsError = '';
+        } catch (error) {
+          state.requisitions = [];
+          state.requisitionsError = error.message;
+        }
+        state.requisitionsLoaded = true;
+      }
+      if (state.role === 'admin' && state.page === 'istorija') {
         await api('/api/orders/read', { method: 'POST', body: '{}' });
         await loadNotifications();
       }
@@ -417,7 +435,7 @@
   function renderDashboard() {
     if (!state.warehouseId) return noWarehouseTemplate();
     const items = currentItems();
-    const units = items.reduce((total, item) => total + number(item.stock), 0);
+    const units = roundQuantity(items.reduce((total, item) => total + number(item.stock), 0));
     const lowStock = items.filter((item) => number(item.stock) <= 3).length;
     const recent = state.movements.slice(0, 5);
     return `<div class="page-heading"><div><h2>Dobro došli u ${esc(currentWarehouse()?.name || 'magacin')}</h2><p>Trenutno stanje zaliha i nedavni promet.</p></div>
@@ -457,7 +475,7 @@
   function inventoryTable(items, withActions = true, showWarehouse = false) {
     if (!items.length) return emptyState('Nema artikala', 'Dodaj artikal da bi se prikazao u evidenciji.');
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>ARTIKAL</th><th>STANJE</th>${showWarehouse ? '<th>MAGACIN</th>' : ''}<th>VRSTA</th><th>LOKACIJA</th>${withActions ? '<th>AKCIJE</th>' : ''}</tr></thead><tbody>
-      ${items.map((item) => `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)}</span></td><td><span class="stock-badge ${number(item.stock) <= 3 ? 'low' : ''}">${esc(item.stock)} ${esc(item.unit || 'kom')}</span>${number(item.minimum_stock) > 0 ? `<small class="stock-minimum">Min: ${esc(item.minimum_stock)}</small>` : ''}</td>${showWarehouse ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(item.category || '—')}</td><td>${esc(locationOf(item))}</td>${withActions ? `<td><div class="item-actions"><button class="text-button" data-print-qr="${esc(item.id)}">Štampaj QR</button><button class="text-button" data-edit-item="${esc(item.id)}">Izmeni</button><button class="text-button" data-receive-item="${esc(item.id)}">Dopuni</button>${number(item.stock) <= 0 ? `<button class="text-button button-danger" data-delete-item="${esc(item.id)}">Obriši</button>` : ''}</div></td>` : ''}</tr>`).join('')}
+      ${items.map((item) => `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)}</span></td><td><span class="stock-badge ${number(item.stock) <= 3 ? 'low' : ''}">${esc(formatQuantity(item.stock, item.unit))} ${esc(item.unit || 'kom')}</span>${number(item.minimum_stock) > 0 ? `<small class="stock-minimum">Min: ${esc(formatQuantity(item.minimum_stock, item.unit))}</small>` : ''}</td>${showWarehouse ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(item.category || '—')}</td><td>${esc(locationOf(item))}</td>${withActions ? `<td><div class="item-actions"><button class="text-button" data-print-qr="${esc(item.id)}">Štampaj QR</button><button class="text-button" data-edit-item="${esc(item.id)}">Izmeni</button><button class="text-button" data-receive-item="${esc(item.id)}">Dopuni</button>${number(item.stock) <= 0 ? `<button class="text-button button-danger" data-delete-item="${esc(item.id)}">Obriši</button>` : ''}</div></td>` : ''}</tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -520,7 +538,7 @@
           <input name="itemId" id="receipt-item" type="hidden">
           <div class="field-full" id="receipt-selected-item" aria-live="polite"></div>
           <div class="field-full" id="receipt-search-results">${receiptSearchResults(items)}</div>
-          <label>Količina<input name="quantity" type="number" min="1" step="1" inputmode="numeric" placeholder="npr. 24" required></label>
+          <label>Količina<input name="quantity" type="number" min="0.1" step="0.1" inputmode="decimal" placeholder="npr. 2.5" required></label>
           <label>Napomena <span class="muted">(opciono)</span><input name="note" maxlength="160" placeholder="npr. Broj otpremnice"></label>
           <div class="field-full form-actions"><button class="button button-primary" type="submit" ${items.length ? '' : 'disabled'}>Potvrdi prijem</button></div>
         </div>
@@ -534,7 +552,12 @@
   function purchaseOrderTable(items) {
     if (!items.length) return emptyState('Nema artikala ispod minimuma', 'Kada stanje nekog artikla padne ispod minimalne količine, on će se pojaviti ovde.');
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>ARTIKAL</th>${state.receiptAllWarehouses ? '<th>MAGACIN</th>' : ''}<th>STANJE</th><th>MINIMUM</th><th>ZA PORUČIVANJE</th></tr></thead><tbody>
-      ${items.map((item) => `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)} · ${esc(locationOf(item))}</span></td>${state.receiptAllWarehouses ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(item.stock)} ${esc(item.unit || 'kom')}</td><td>${esc(item.minimum_stock)} ${esc(item.unit || 'kom')}</td><td><input data-purchase-quantity="${esc(item.id)}" type="number" min="1" step="1" value="${Math.max(1, number(item.minimum_stock) - number(item.stock))}" aria-label="Količina za poručivanje za ${esc(item.sku)}"></td></tr>`).join('')}
+      ${items.map((item) => {
+        const isCount = (item.unit || 'kom') === 'kom';
+        const deficit = number(item.minimum_stock) - number(item.stock);
+        const suggestedQuantity = isCount ? Math.max(1, Math.ceil(deficit)) : roundQuantity(Math.max(0.1, deficit));
+        return `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)} · ${esc(locationOf(item))}</span></td>${state.receiptAllWarehouses ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(item.stock)} ${esc(item.unit || 'kom')}</td><td>${esc(item.minimum_stock)} ${esc(item.unit || 'kom')}</td><td><input data-purchase-quantity="${esc(item.id)}" type="number" min="${isCount ? '1' : '0.1'}" step="${isCount ? '1' : '0.1'}" inputmode="${isCount ? 'numeric' : 'decimal'}" value="${suggestedQuantity}" aria-label="Količina za poručivanje za ${esc(item.sku)}"></td></tr>`;
+      }).join('')}
       </tbody></table></div>`;
   }
 
@@ -565,6 +588,12 @@
   }
 
   function selectReceiptItem(item) {
+    const quantityInput = $('#receipt-form [name="quantity"]');
+    const isCount = (item.unit || 'kom') === 'kom';
+    if ($('#receipt-item').value !== String(item.id)) quantityInput.value = '';
+    quantityInput.min = isCount ? '1' : '0.1';
+    quantityInput.step = isCount ? '1' : '0.1';
+    quantityInput.inputMode = isCount ? 'numeric' : 'decimal';
     $('#receipt-item').value = item.id;
     $('#receipt-selected-item').innerHTML = `<div class="result-card"><strong>${esc(item.sku)} · ${esc(item.description)}</strong><small>${esc(warehouseNameOf(item))} · ${esc(locationOf(item))} · stanje: ${esc(item.stock)} ${esc(item.unit || 'kom')}</small></div>`;
     $('#receipt-search-results').innerHTML = '';
@@ -621,9 +650,12 @@
     if (state.requisitionsError) {
       return `<div class="empty-state"><strong>Ne mogu da učitam trebovanja</strong>${esc(state.requisitionsError)}<button class="button button-secondary" type="button" data-reload-requisitions>Pokušaj ponovo</button></div>`;
     }
-    if (!state.requisitions.length) return emptyState('Nema trebovanja', isAdmin ? 'Korisnička trebovanja će se prikazati ovde.' : 'Tvoja poslata trebovanja prikazaće se ovde.');
+    const requests = isAdmin
+      ? state.requisitions.filter((request) => request.status !== 'HANDED_OVER' && !isCancelledRequisition(request))
+      : state.requisitions;
+    if (!requests.length) return emptyState('Nema trebovanja', isAdmin ? 'Korisnička trebovanja će se prikazati ovde.' : 'Tvoja poslata trebovanja prikazaće se ovde.');
     const statusLabels = { PENDING: 'Čeka pripremu', READY: 'Spremno za preuzimanje', HANDED_OVER: 'Predato', CANCELLED: 'Otkazano' };
-    return `<div class="requisition-list">${state.requisitions.map((request) => `<article class="requisition-entry">
+    return `<div class="requisition-list">${requests.map((request) => `<article class="requisition-entry">
       <div class="requisition-heading"><span><strong>Trebovanje #${esc(request.id)} · RN ${esc(request.work_order_number)}</strong><small>${isAdmin ? `Korisnik: ${esc(request.created_by)} · ` : ''}Kreirano: ${formatDate(request.created_at)}</small></span><span class="type-badge ${request.cancelled_at ? 'cancelled' : request.status === 'PENDING' ? 'pending' : request.status === 'READY' ? 'ready' : 'handed-over'}">${request.cancelled_at ? statusLabels.CANCELLED : esc(statusLabels[request.status] || request.status)}</span></div>
       <ul class="requisition-lines">${request.lines.map((line) => `<li class="${line.cancelled_at ? 'cancelled' : ''}"><strong>${esc(line.sku)} · ${esc(line.description)}</strong><span>${esc(line.quantity)} ${esc(line.unit || 'kom')} · ${esc(line.warehouse_name)} · ${esc([line.row_code, line.shelf_code, line.level_code].filter(Boolean).join(' / ') || 'Lokacija nije određena')}</span>${line.cancelled_at ? `<small class="requisition-meta">Artikal otkazan: ${formatDate(line.cancelled_at)}${line.cancelled_by ? ` · ${esc(line.cancelled_by)}` : ''}</small>` : ''}${isAdmin && !request.cancelled_at && request.status !== 'HANDED_OVER' && !line.cancelled_at ? `<button class="button button-danger" type="button" data-cancel-requisition-line="${esc(request.id)}" data-cancel-line-item="${esc(line.item_id)}">Otkaži artikal</button>` : ''}</li>`).join('')}</ul>
       ${request.status === 'READY' ? `<p class="requisition-meta">Spremno: ${formatDate(request.ready_at)}${request.ready_by ? ` · ${esc(request.ready_by)}` : ''}</p>` : ''}
@@ -742,7 +774,7 @@
   function toolsStockTable(tools, canAddStock) {
     if (!tools.length) return emptyState('Još nema alata', 'Dodaj prvi alat i njegovu početnu količinu.');
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>ŠIFRA</th><th>ALAT</th><th>SKLADIŠTE ALATA</th><th>NEISPRAVAN ALAT</th><th>AKCIJE</th></tr></thead><tbody>
-      ${tools.map((tool) => `<tr><td><span class="sku">${esc(tool.sku)}</span></td><td>${esc(tool.name)}</td><td>${esc(tool.available_stock)}</td><td>${esc(tool.defective_stock)}</td><td><div class="tool-actions">${canAddStock ? `<button class="text-button" type="button" data-add-tool-stock="${esc(tool.id)}">Dopuni</button>` : ''}<button class="text-button button-danger" type="button" data-transfer-defective="${esc(tool.id)}" ${number(tool.available_stock) > 0 ? '' : 'disabled'}>Prebaci</button></div></td></tr>`).join('')}
+      ${tools.map((tool) => `<tr><td><span class="sku">${esc(tool.sku)}</span></td><td>${esc(tool.name)}</td><td>${esc(tool.available_stock)}</td><td>${esc(tool.defective_stock)}</td><td><div class="tool-actions">${canAddStock ? `<button class="text-button" type="button" data-add-tool-stock="${esc(tool.id)}">Dopuni</button><button class="text-button" type="button" data-edit-tool="${esc(tool.id)}">Izmeni</button><button class="text-button button-danger" type="button" data-delete-tool="${esc(tool.id)}">Obriši</button>` : ''}<button class="text-button button-danger" type="button" data-transfer-defective="${esc(tool.id)}" ${number(tool.available_stock) > 0 ? '' : 'disabled'}>Prebaci</button></div></td></tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -762,31 +794,139 @@
 
   function basketTemplate() {
     if (!state.basket.length) return '<div class="empty-state">Pretraži artikle ili unesi šifru da ih dodaš u trebovanje.</div>';
-    return state.basket.map((line) => `<div class="basket-row"><span><strong>${esc(line.sku)} · ${esc(line.description)}</strong><small>${esc(warehouseNameOf(line))} · stanje: ${esc(line.stock)} ${esc(line.unit || 'kom')} · ${esc(locationOf(line))}</small></span><input type="number" min="1" step="1" inputmode="numeric" value="${esc(line.quantity)}" data-basket-quantity="${esc(line.id)}" aria-label="Količina za ${esc(line.sku)}"><button class="remove-line" type="button" data-remove-line="${esc(line.id)}" aria-label="Ukloni ${esc(line.sku)}">×</button></div>`).join('');
+    return state.basket.map((line) => {
+      const isCount = (line.unit || 'kom') === 'kom';
+      return `<div class="basket-row"><span><strong>${esc(line.sku)} · ${esc(line.description)}</strong><small>${esc(warehouseNameOf(line))} · stanje: ${esc(line.stock)} ${esc(line.unit || 'kom')} · ${esc(locationOf(line))}</small></span><input type="number" min="${isCount ? '1' : '0.1'}" step="${isCount ? '1' : '0.1'}" inputmode="${isCount ? 'numeric' : 'decimal'}" value="${esc(line.quantity)}" data-basket-quantity="${esc(line.id)}" aria-label="Količina za ${esc(line.sku)}"><button class="remove-line" type="button" data-remove-line="${esc(line.id)}" aria-label="Ukloni ${esc(line.sku)}">×</button></div>`;
+    }).join('');
   }
 
   function renderHistory() {
     const warehouse = currentWarehouse();
     const scope = state.historyAllWarehouses ? 'svih magacina' : warehouse?.name || 'magacin';
     return `<div class="page-heading"><div><h2>Promet i nalozi</h2><p>Pregled ulaza, izlaza i kreiranih naloga za ${esc(scope)}.</p></div><div class="heading-actions"><button class="button button-secondary" type="button" data-export-movements>Izvezi promet CSV</button></div></div>
-      <section class="panel"><div class="panel-heading"><h3>Promet artikala</h3><span class="muted">${state.movements.length} poslednjih stavki</span></div>${movementTable()}</section>
+      <section class="panel"><div class="panel-heading"><h3>Promet artikala</h3><span class="muted">${state.movements.length + (state.role === 'admin' ? cancelledRequisitions().length : 0)} poslednjih stavki</span></div><div class="history-table-scroll">${movementTable()}</div></section>
       <div style="height:15px"></div>
-      <section class="panel"><div class="panel-heading"><h3>Nalozi za preuzimanje</h3><span class="muted">${state.orders.length} poslednjih naloga</span></div>${orderTable()}</section>`;
+      <section class="panel"><div class="panel-heading"><h3>Nalozi za preuzimanje</h3><span class="muted">${state.orders.length} poslednjih naloga</span></div><div class="history-table-scroll">${orderTable()}</div></section>
+      ${state.role === 'admin' ? `<div style="height:15px"></div><section class="panel"><div class="panel-heading"><h3>Predata trebovanja</h3><span class="muted">${handedOverRequisitions().length} trebovanja</span><button class="button button-secondary" type="button" data-reload-requisitions>Osveži</button></div><div class="history-table-scroll">${requisitionHistoryTable()}</div></section>` : ''}`;
   }
 
   function movementTable() {
-    if (!state.movements.length) return emptyState('Nema evidentiranih promena', 'Promene stanja će se prikazati kada evidentiraš prijem ili izdavanje.');
+    const cancelledRequests = state.role === 'admin' ? cancelledRequisitions() : [];
+    if (!state.movements.length && !cancelledRequests.length) return emptyState('Nema evidentiranih promena', 'Promene stanja će se prikazati kada evidentiraš prijem ili izdavanje.');
     const warehouseColumn = state.historyAllWarehouses;
+    const entries = [
+      ...state.movements.map((movement) => ({ type: 'movement', created_at: movement.created_at, movement })),
+      ...cancelledRequests.map((request) => ({ type: 'cancelled-requisition', created_at: request.cancelled_at, request }))
+    ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>DATUM I VREME</th><th>TIP</th>${warehouseColumn ? '<th>MAGACIN</th>' : ''}<th>ARTIKAL</th><th>KOLIČINA</th><th>NAPOMENA / NALOG</th></tr></thead><tbody>
-      ${state.movements.map((movement) => `<tr><td>${formatDate(movement.created_at)}</td><td><span class="type-badge ${movement.kind === 'IN' ? 'in' : 'out'}">${movement.kind === 'IN' ? 'Ulaz' : 'Izlaz'}</span></td>${warehouseColumn ? `<td>${esc(movement.warehouse_name || '—')}</td>` : ''}<td><span class="sku">${esc(movement.sku)}</span><span class="item-description">${esc(movement.description)}</span></td><td>${movement.kind === 'IN' ? '+' : '−'}${esc(movement.quantity)} ${esc(movement.unit || 'kom')}</td><td>${movement.order_id ? `RN ${esc(movement.work_order_number || '—')} · nalog #${esc(movement.order_id)}` : esc(movement.note || '—')}</td></tr>`).join('')}
+      ${entries.map((entry) => {
+        if (entry.type === 'cancelled-requisition') {
+          const request = entry.request;
+          const warehouseNames = Array.from(new Set(request.lines.map((line) => line.warehouse_name).filter(Boolean)));
+          return `<tr><td><button class="history-date-button" type="button" data-history-requisition="${esc(request.id)}">${formatDate(request.cancelled_at)}</button></td><td><span class="type-badge cancelled">Otkazano</span></td>${warehouseColumn ? `<td>${esc(warehouseNames.join(', ') || '—')}</td>` : ''}<td><span class="sku">Trebovanje #${esc(request.id)}</span><span class="item-description">RN ${esc(request.work_order_number || '—')} · ${esc(request.created_by || '—')}</span></td><td>—</td><td>${request.cancelled_by ? `Otkazao: ${esc(request.cancelled_by)}` : 'Otkazano trebovanje'}</td></tr>`;
+        }
+        const movement = entry.movement;
+        return `<tr><td><button class="history-date-button" type="button" data-history-movement="${esc(movement.id)}">${formatDate(movement.created_at)}</button></td><td><span class="type-badge ${movement.kind === 'IN' ? 'in' : 'out'}">${movement.kind === 'IN' ? 'Ulaz' : 'Izlaz'}</span></td>${warehouseColumn ? `<td>${esc(movement.warehouse_name || '—')}</td>` : ''}<td><span class="sku">${esc(movement.sku)}</span><span class="item-description">${esc(movement.description)}</span></td><td>${movement.kind === 'IN' ? '+' : '−'}${esc(movement.quantity)} ${esc(movement.unit || 'kom')}</td><td>${movement.order_id ? `RN ${esc(movement.work_order_number || '—')} · nalog #${esc(movement.order_id)}` : esc(movement.note || '—')}</td></tr>`;
+      }).join('')}
       </tbody></table></div>`;
   }
 
   function orderTable() {
     if (!state.orders.length) return emptyState('Nema naloga', 'Potvrđeni nalozi za preuzimanje prikazaće se ovde.');
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>RADNI NALOG</th><th>INTERNI BROJ</th><th>KREIRAO</th><th>MAGACINI</th><th>DATUM I VREME</th><th>BROJ ARTIKALA</th><th>UKUPNO JEDINICA</th></tr></thead><tbody>
-      ${state.orders.map((order) => `<tr><td><span class="sku">${esc(order.work_order_number || '—')}</span></td><td>#${esc(order.id)}</td><td>${esc(order.created_by || '—')}${Number(order.is_read) === 0 ? ' · <strong>Novo</strong>' : ''}</td><td>${esc(order.warehouse_names || '—')}</td><td>${formatDate(order.created_at)}</td><td>${esc(order.line_count)}</td><td>${esc(order.unit_count)}</td></tr>`).join('')}
+      ${state.orders.map((order) => `<tr><td><span class="sku">${esc(order.work_order_number || '—')}</span></td><td>#${esc(order.id)}</td><td>${esc(order.created_by || '—')}${Number(order.is_read) === 0 ? ' · <strong>Novo</strong>' : ''}</td><td>${esc(order.warehouse_names || '—')}</td><td><button class="history-date-button" type="button" data-history-order="${esc(order.id)}">${formatDate(order.created_at)}</button></td><td>${esc(order.line_count)}</td><td>${esc(order.unit_count)}</td></tr>`).join('')}
       </tbody></table></div>`;
+  }
+
+  function requisitionHistoryTable() {
+    if (!state.requisitionsLoaded) return '<div class="empty-state">Učitavanje predatih trebovanja…</div>';
+    if (state.requisitionsError) {
+      return `<div class="empty-state"><strong>Ne mogu da učitam predate trebovanja</strong>${esc(state.requisitionsError)}</div>`;
+    }
+    const requests = handedOverRequisitions();
+    if (!requests.length) return emptyState('Nema predatih trebovanja', 'Trebovanja će se prikazati ovde nakon potvrde predaje.');
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>DATUM I VREME PREDAJE</th><th>RADNI NALOG</th><th>TREBOVANJE</th><th>KORISNIK</th><th>BROJ ARTIKALA</th></tr></thead><tbody>
+      ${requests.map((request) => `<tr><td><button class="history-date-button" type="button" data-history-requisition="${esc(request.id)}">${formatDate(request.handed_over_at)}</button></td><td>${esc(request.work_order_number || '—')}</td><td>#${esc(request.id)}</td><td>${esc(request.created_by || '—')}</td><td>${request.lines.filter((line) => !line.cancelled_at).length}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+
+  function handedOverRequisitions() {
+    const requests = state.requisitions.filter((request) => request.status === 'HANDED_OVER');
+    if (state.historyAllWarehouses) return requests;
+    const warehouseName = currentWarehouse()?.name;
+    return requests.filter((request) => request.lines.some((line) => line.warehouse_name === warehouseName));
+  }
+
+  function isCancelledRequisition(request) {
+    return Boolean(request.cancelled_at) || request.status === 'CANCELLED';
+  }
+
+  function cancelledRequisitions() {
+    const requests = state.requisitions.filter(isCancelledRequisition);
+    if (state.historyAllWarehouses) return requests;
+    const warehouseName = currentWarehouse()?.name;
+    return requests.filter((request) => request.lines.some((line) => line.warehouse_name === warehouseName));
+  }
+
+  function showHistoryDetail(title, content) {
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="modal-backdrop" id="history-detail-backdrop"><section class="modal-card history-modal-card" role="dialog" aria-modal="true" aria-labelledby="history-detail-title">
+      <p class="eyebrow">PROMET I NALOZI</p><h2 id="history-detail-title">${esc(title)}</h2>${content}
+      <div class="form-actions"><button class="button button-primary" id="close-history-detail" type="button">Zatvori</button></div>
+    </section></div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('#close-history-detail').addEventListener('click', close);
+    $('#history-detail-backdrop').addEventListener('click', (event) => {
+      if (event.target.id === 'history-detail-backdrop') close();
+    });
+  }
+
+  function showRequisitionHistoryDetail(request) {
+    const lines = request.lines.map((line) => `<li class="${line.cancelled_at ? 'cancelled' : ''}"><strong>${esc(line.sku)} · ${esc(line.description)}</strong><span>${esc(line.quantity)} ${esc(line.unit || 'kom')} · ${esc(line.warehouse_name)} · ${esc([line.row_code, line.shelf_code, line.level_code].filter(Boolean).join(' / ') || 'Lokacija nije određena')}</span></li>`).join('');
+    const statusDetails = isCancelledRequisition(request)
+      ? `<p><strong>Otkazano:</strong> ${formatDate(request.cancelled_at)}${request.cancelled_by ? ` · ${esc(request.cancelled_by)}` : ''}</p>`
+      : `<p><strong>Predato:</strong> ${formatDate(request.handed_over_at)}${request.handed_over_by ? ` · ${esc(request.handed_over_by)}` : ''}</p>`;
+    showHistoryDetail(`Trebovanje #${request.id}`, `<div class="history-details">
+      <p><strong>Radni nalog:</strong> ${esc(request.work_order_number || '—')}</p>
+      <p><strong>Korisnik:</strong> ${esc(request.created_by || '—')}</p>
+      <p><strong>Kreirano:</strong> ${formatDate(request.created_at)}</p>
+      ${statusDetails}
+      <h3>Artikli</h3><ul class="requisition-lines">${lines}</ul>
+    </div>`);
+  }
+
+  function showMovementHistoryDetail(movement) {
+    const requisitionId = String(movement.note || '').match(/Trebovanje #(\d+)/)?.[1];
+    const requisition = requisitionId && state.requisitions.find((request) => String(request.id) === requisitionId);
+    if (requisition) {
+      showRequisitionHistoryDetail(requisition);
+      return;
+    }
+    const isReceipt = movement.kind === 'IN';
+    showHistoryDetail(isReceipt ? 'Nalog za ulaz' : 'Detalji prometa', `<div class="history-details">
+      <p><strong>Evidencioni broj:</strong> #${esc(movement.id)}</p>
+      <p><strong>Datum i vreme:</strong> ${formatDate(movement.created_at)}</p>
+      <p><strong>Tip:</strong> ${isReceipt ? 'Ulaz' : 'Izlaz'}</p>
+      <p><strong>Artikal:</strong> ${esc(movement.sku)} · ${esc(movement.description)}</p>
+      <p><strong>Magacin:</strong> ${esc(movement.warehouse_name || '—')}</p>
+      <p><strong>Količina:</strong> ${isReceipt ? '+' : '−'}${esc(movement.quantity)} ${esc(movement.unit || 'kom')}</p>
+      <p><strong>Napomena:</strong> ${esc(movement.note || '—')}</p>
+    </div>`);
+  }
+
+  function showOrderHistoryDetail(order) {
+    const lines = state.movements.filter((movement) => String(movement.order_id) === String(order.id));
+    const items = lines.length
+      ? `<ul class="requisition-lines">${lines.map((line) => `<li><strong>${esc(line.sku)} · ${esc(line.description)}</strong><span>${esc(line.quantity)} ${esc(line.unit || 'kom')} · ${esc(line.warehouse_name || '—')}</span></li>`).join('')}</ul>`
+      : '<p>Stavke naloga nisu dostupne u trenutno učitanom prometu.</p>';
+    const itemsHeading = lines.length ? `Artikli (${lines.length} prikazano)` : 'Artikli';
+    showHistoryDetail(`Nalog #${order.id}`, `<div class="history-details">
+      <p><strong>Radni nalog:</strong> ${esc(order.work_order_number || '—')}</p>
+      <p><strong>Kreirao:</strong> ${esc(order.created_by || '—')}</p>
+      <p><strong>Datum i vreme:</strong> ${formatDate(order.created_at)}</p>
+      <p><strong>Magacini:</strong> ${esc(order.warehouse_names || '—')}</p>
+      <h3>${itemsHeading}</h3>${items}
+    </div>`);
   }
 
   function renderSettings() {
@@ -985,6 +1125,14 @@
   }
 
   function bindPageEvents() {
+    document.querySelectorAll('.history-table-scroll').forEach((wrapper) => {
+      const rows = Array.from(wrapper.querySelectorAll('.data-table thead tr, .data-table tbody tr'));
+      if (rows.length) {
+        const visibleRows = rows.slice(0, 11);
+        const height = visibleRows.reduce((total, row) => total + row.getBoundingClientRect().height, 0);
+        wrapper.style.maxHeight = `${height}px`;
+      }
+    });
     document.querySelectorAll('[data-go]').forEach((button) => button.addEventListener('click', () => {
       if (button.dataset.go === 'export-stock') {
         window.location.href = `/api/export/stock.csv?warehouseId=${encodeURIComponent(state.warehouseId)}`;
@@ -1006,6 +1154,18 @@
     }));
     $('#add-item')?.addEventListener('click', () => showItemModal());
     document.querySelectorAll('[data-export-movements]').forEach((button) => button.addEventListener('click', showMovementExportModal));
+    document.querySelectorAll('[data-history-movement]').forEach((button) => button.addEventListener('click', () => {
+      const movement = state.movements.find((entry) => String(entry.id) === button.dataset.historyMovement);
+      if (movement) showMovementHistoryDetail(movement);
+    }));
+    document.querySelectorAll('[data-history-order]').forEach((button) => button.addEventListener('click', () => {
+      const order = state.orders.find((entry) => String(entry.id) === button.dataset.historyOrder);
+      if (order) showOrderHistoryDetail(order);
+    }));
+    document.querySelectorAll('[data-history-requisition]').forEach((button) => button.addEventListener('click', () => {
+      const request = state.requisitions.find((entry) => String(entry.id) === button.dataset.historyRequisition);
+      if (request) showRequisitionHistoryDetail(request);
+    }));
     $('#print-all-qr')?.addEventListener('click', () => printQrLabels(currentItems()));
     $('#print-all-warehouses-qr')?.addEventListener('click', () => printQrLabels(stockedItems()));
     bindToolEvents();
@@ -1077,6 +1237,8 @@
         }));
         document.querySelectorAll('[data-add-tool]').forEach((button) => button.addEventListener('click', () => showToolModal()));
         document.querySelectorAll('[data-add-tool-stock]').forEach((button) => button.addEventListener('click', () => showToolStockModal(button.dataset.addToolStock)));
+        document.querySelectorAll('[data-edit-tool]').forEach((button) => button.addEventListener('click', () => showToolEditModal(button.dataset.editTool)));
+        document.querySelectorAll('[data-delete-tool]').forEach((button) => button.addEventListener('click', () => deleteTool(button.dataset.deleteTool)));
         document.querySelectorAll('[data-transfer-defective]').forEach((button) => button.addEventListener('click', () => showToolTransferModal(button.dataset.transferDefective)));
         document.querySelectorAll('[data-resolve-tool]').forEach((button) => button.addEventListener('click', () => showToolResolutionModal(button)));
         $('#tool-issue-form')?.addEventListener('submit', submitToolIssue);
@@ -1132,6 +1294,38 @@
           await loadTools();
           showToast('Alat je dodat.');
         });
+      }
+
+      function showToolEditModal(toolId) {
+        const tool = state.tools.find((entry) => String(entry.id) === String(toolId));
+        if (!tool) return;
+        $('#modal-root').innerHTML = `<div class="modal-backdrop" id="tool-edit-backdrop"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tool-edit-title">
+          <p class="eyebrow">IZMENA ALATA</p><h2 id="tool-edit-title">Izmeni alat</h2>
+          <form id="tool-edit-form" class="form-grid">
+            <label>Šifra<input name="sku" required maxlength="60" pattern="[A-Za-z0-9._/\\-]+" value="${esc(tool.sku)}"></label>
+            <label class="field-full">Naziv alata<input name="name" required minlength="2" maxlength="120" value="${esc(tool.name)}"></label>
+            <div class="field-full form-actions"><button class="button button-secondary" id="cancel-tool-edit" type="button">Otkaži</button><button class="button button-primary" type="submit">Sačuvaj izmene</button></div>
+          </form></section></div>`;
+        bindToolModal('tool-edit-form', 'cancel-tool-edit', 'tool-edit-backdrop', async (form) => {
+          const data = Object.fromEntries(new FormData(form));
+          await api(`/api/tools/${encodeURIComponent(tool.id)}`, { method: 'PUT', body: JSON.stringify(data) });
+          $('#modal-root').innerHTML = '';
+          await loadTools();
+          showToast('Podaci o alatu su izmenjeni.');
+        });
+      }
+
+      async function deleteTool(toolId) {
+        const tool = state.tools.find((entry) => String(entry.id) === String(toolId));
+        if (!tool) return;
+        if (!window.confirm(`Obrisati alat ${tool.sku} · ${tool.name}? Ostatak stanja će biti uklonjen iz aktivne evidencije, a istorija zaduženja ostaje sačuvana.`)) return;
+        try {
+          await api(`/api/tools/${encodeURIComponent(tool.id)}`, { method: 'DELETE' });
+          await loadTools();
+          showToast('Alat je obrisan iz aktivne evidencije.');
+        } catch (error) {
+          showToast(error.message, true);
+        }
       }
 
       function showToolStockModal(toolId) {
@@ -1250,7 +1444,13 @@
     }));
     document.querySelectorAll('[data-reload-requisitions]').forEach((button) => button.addEventListener('click', () => {
       state.requisitionsLoaded = false;
-      loadRequisitions(true);
+      if (state.page === 'istorija') {
+        state.requisitionsError = '';
+        renderPage();
+        loadActivity();
+      } else {
+        loadRequisitions(true);
+      }
     }));
     document.querySelectorAll('[data-remove-line]').forEach((button) => button.addEventListener('click', () => {
       state.basket = state.basket.filter((line) => String(line.id) !== button.dataset.removeLine);
@@ -1259,7 +1459,13 @@
     document.querySelectorAll('[data-basket-quantity]').forEach((input) => input.addEventListener('change', () => {
       const line = state.basket.find((item) => String(item.id) === input.dataset.basketQuantity);
       if (!line) return;
-      line.quantity = Math.max(1, Math.floor(number(input.value)));
+      const quantity = Number(input.value);
+      if (!isValidQuantity(quantity, line.unit)) {
+        showToast(line.unit === 'kom' ? 'Količina za artikal meren komadima mora biti ceo broj.' : 'Količina mora biti najmanje 0.1 i imati najviše jednu decimalu.', true);
+        input.value = String(line.quantity);
+        return;
+      }
+      line.quantity = roundQuantity(quantity);
       renderPage();
     }));
   }
@@ -1371,7 +1577,7 @@
         <label>Vrsta artikla<select name="categoryId"><option value="">Bez vrste</option>${categories}</select></label>
         <label class="field-full">Opis<input name="description" required minlength="2" maxlength="240" placeholder="Naziv i opis artikla" value="${esc(item?.description || '')}"></label>
         <label>Merna jedinica<select name="unit">${[['kom', 'kom (komada)'], ['m', 'm (metara)'], ['kg', 'kg (kilograma)'], ['g', 'g (grama)'], ['l', 'l (litara)']].map(([value, label]) => `<option value="${value}" ${value === (item?.unit || 'kom') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-        <label>Minimalna količina<input name="minimumStock" type="number" min="0" step="1" inputmode="numeric" value="${esc(item?.minimum_stock ?? 0)}" required></label>
+        <label>Minimalna količina<input name="minimumStock" type="number" min="0" step="${(item?.unit || 'kom') === 'kom' ? '1' : '0.1'}" inputmode="${(item?.unit || 'kom') === 'kom' ? 'numeric' : 'decimal'}" value="${esc(item?.minimum_stock ?? 0)}" required></label>
         <label>Red<input name="row" maxlength="60" placeholder="npr. A" value="${esc(item?.row_code || '')}"></label>
         <label>Polica<input name="shelf" maxlength="60" placeholder="npr. 03" value="${esc(item?.shelf_code || '')}"></label>
         <label>Nivo police<input name="level" maxlength="60" placeholder="npr. 2" value="${esc(item?.level_code || '')}"></label>
@@ -1379,6 +1585,13 @@
       </form></section></div>`;
     const categorySelect = $('#new-item-form select[name="categoryId"]');
     if (item?.category_id) categorySelect.value = String(item.category_id);
+    const unitSelect = $('#new-item-form select[name="unit"]');
+    const minimumStockInput = $('#new-item-form [name="minimumStock"]');
+    unitSelect.addEventListener('change', () => {
+      const isCount = unitSelect.value === 'kom';
+      minimumStockInput.step = isCount ? '1' : '0.1';
+      minimumStockInput.inputMode = isCount ? 'numeric' : 'decimal';
+    });
     $('#cancel-item').addEventListener('click', () => { $('#modal-root').innerHTML = ''; });
     $('#item-backdrop').addEventListener('click', (event) => {
       if (event.target.id === 'item-backdrop') $('#modal-root').innerHTML = '';
