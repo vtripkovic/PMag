@@ -24,6 +24,7 @@
     inventoryAllWarehouses: true,
     historyAllWarehouses: true,
     receiptAllWarehouses: true,
+    settingsAllWarehouses: false,
     page: 'pregled',
     basket: [],
     workOrderNumber: '',
@@ -300,13 +301,14 @@
   function renderWarehousePicker() {
     const select = $('#warehouse-select');
     $('.warehouse-picker').classList.toggle('hidden', state.role === 'user' || state.page === 'alat');
-    const allWarehousesOption = state.page === 'artikli' || state.page === 'istorija' || state.page === 'prijem' ? '<option value="__all__">Svi magacini</option>' : '';
+    const allWarehousesOption = ['artikli', 'istorija', 'prijem', 'podesavanja'].includes(state.page) ? '<option value="__all__">Svi magacini</option>' : '';
     select.innerHTML = state.warehouses.length
       ? allWarehousesOption + state.warehouses.map((warehouse) => `<option value="${esc(warehouse.id)}">${esc(warehouse.name)}</option>`).join('')
       : '<option value="">Nema magacina</option>';
     const allWarehousesSelected = (state.page === 'artikli' && state.inventoryAllWarehouses)
       || (state.page === 'istorija' && state.historyAllWarehouses)
-      || (state.page === 'prijem' && state.receiptAllWarehouses);
+      || (state.page === 'prijem' && state.receiptAllWarehouses)
+      || (state.page === 'podesavanja' && state.settingsAllWarehouses);
     select.value = allWarehousesSelected ? '__all__' : state.warehouseId;
     select.disabled = state.warehouses.length === 0;
   }
@@ -322,6 +324,9 @@
       } else if (state.page === 'prijem') {
         state.receiptAllWarehouses = true;
         renderPage();
+      } else if (state.page === 'podesavanja') {
+        state.settingsAllWarehouses = true;
+        renderPage();
       }
       return;
     }
@@ -330,6 +335,7 @@
     if (state.page === 'artikli') state.inventoryAllWarehouses = false;
     if (state.page === 'istorija') state.historyAllWarehouses = false;
     if (state.page === 'prijem') state.receiptAllWarehouses = false;
+    if (state.page === 'podesavanja') state.settingsAllWarehouses = false;
     if (warehouseChanged) {
       state.basket = [];
       state.workOrderNumber = '';
@@ -949,8 +955,8 @@
             return `<div class="warehouse-entry"><span><strong>${esc(category.name)}</strong><small>${esc(category.item_count)} artikala · ${esc(category.stock)} kom na stanju</small></span><span class="heading-actions"><button class="text-button" type="button" data-edit-entity="category" data-entity-id="${esc(category.id)}">Izmeni</button><button class="text-button button-danger" type="button" data-delete-entity="category" data-entity-id="${esc(category.id)}" ${hasStock ? 'disabled title="Vrsta se može obrisati samo kada je stanje nula."' : ''}>Obriši</button></span></div>`;
           }).join('') || '<div class="empty-state">Još nema definisanih vrsta.</div>'}</div>
         </section>
-        <section class="form-card"><h3>CSV izvoz</h3><p>Preuzmi stanje zaliha ili evidenciju prometa za trenutno izabrani magacin. Fajl je UTF-8 i spreman za Excel.</p>
-          <div class="heading-actions"><a class="button button-secondary" href="/api/export/stock.csv?warehouseId=${esc(state.warehouseId)}">⇩ Izvezi stanje</a><button class="button button-secondary" type="button" data-export-movements>⇩ Izvezi promet</button></div>
+        <section class="form-card"><h3>CSV izvoz</h3><p>Preuzmi stanje zaliha ili evidenciju prometa za izabrani magacin ili sve magacine. Fajl je UTF-8 i spreman za Excel.</p>
+          <div class="heading-actions"><a class="button button-secondary" href="/api/export/stock.csv?warehouseId=${esc(state.settingsAllWarehouses ? '__all__' : state.warehouseId)}">⇩ Izvezi stanje</a><button class="button button-secondary" type="button" data-export-movements>⇩ Izvezi promet</button></div>
         </section>
         <section class="form-card"><h3>Uvoz artikala iz CSV-a</h3><p>Uvezi šifru, magacin, vrstu artikla i opis. Postojeće šifre se ne menjaju; duplikati se preskaču. Magacini i vrste koji nedostaju biće kreirani.</p>
           <form id="item-import-form" class="form-grid">
@@ -1643,7 +1649,9 @@
         showToast('Početni datum ne može biti posle krajnjeg datuma.', true);
         return;
       }
-      const warehouseId = state.page === 'istorija' && state.historyAllWarehouses ? '__all__' : state.warehouseId;
+      const allWarehouses = (state.page === 'istorija' && state.historyAllWarehouses)
+        || (state.page === 'podesavanja' && state.settingsAllWarehouses);
+      const warehouseId = allWarehouses ? '__all__' : state.warehouseId;
       const query = new URLSearchParams({ warehouseId });
       if (from) query.set('from', from);
       if (to) query.set('to', to);

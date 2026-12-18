@@ -774,18 +774,21 @@ function Set-SessionCookie($Response, [string]$Token, [bool]$Secure, [bool]$Expi
     }
 }
 
-function Get-StockSql([string]$WarehouseClause = '') {
+function Get-StockSql([string]$WarehouseClause = '', [switch]$IncludeWarehouse) {
     $itemFilter = if ($WarehouseClause) {
         $WarehouseClause -replace '^WHERE\s+', 'WHERE i.is_deleted = 0 AND '
     }
     else {
         'WHERE i.is_deleted = 0'
     }
+    $warehouseSelect = if ($IncludeWarehouse) { 'w.name AS warehouse,' } else { '' }
+    $warehouseJoin = if ($IncludeWarehouse) { 'JOIN warehouses w ON w.id = i.warehouse_id' } else { '' }
     return @"
-SELECT i.id, i.warehouse_id, i.category_id, COALESCE(c.name, '') AS category,
+SELECT $warehouseSelect i.id, i.warehouse_id, i.category_id, COALESCE(c.name, '') AS category,
        i.sku, i.description, i.unit, i.minimum_stock, i.row_code, i.shelf_code, i.level_code, i.created_at,
        ROUND(COALESCE(SUM(CASE WHEN m.kind = 'IN' THEN m.quantity WHEN m.kind = 'OUT' THEN -m.quantity ELSE 0 END), 0), 1) AS stock
 FROM items i
+$warehouseJoin
 LEFT JOIN categories c ON c.id = i.category_id
 LEFT JOIN movements m ON m.item_id = i.id
 $itemFilter
@@ -1789,7 +1792,7 @@ function Invoke-Api($Context) {
     }
 
     if ($method -eq 'GET' -and ($path -eq '/api/export/stock.csv' -or $path -eq '/api/export/movements.csv')) {
-        $exportAllWarehouses = $path -eq '/api/export/movements.csv' -and $request.QueryString['warehouseId'] -eq '__all__'
+        $exportAllWarehouses = $request.QueryString['warehouseId'] -eq '__all__' -and ($path -eq '/api/export/stock.csv' -or $path -eq '/api/export/movements.csv')
         if ($exportAllWarehouses) {
             $safeName = 'svi-magacini'
         }
@@ -1800,8 +1803,24 @@ function Invoke-Api($Context) {
             $safeName = [regex]::Replace([string]$warehouse[0].name, '[^A-Za-z0-9_-]+', '-').Trim('-')
         }
         if ($path -eq '/api/export/stock.csv') {
-            $rows = Get-QueryRows (Get-StockSql "WHERE i.warehouse_id = $warehouseId")
-            Write-Csv $response "stanje-$safeName.csv" @('sku', 'description', 'unit', 'category', 'row_code', 'shelf_code', 'level_code', 'stock') $rows @('sku', 'description', 'unit', 'category', 'row_code', 'shelf_code', 'level_code')
+            if ($exportAllWarehouses) {
+                $rows = Get-QueryRows (Get-StockSql -IncludeWarehouse)
+            }
+            else {
+                $rows = Get-QueryRows (Get-StockSql "WHERE i.warehouse_id = $warehouseId")
+            }
+            foreach ($row in $rows) {
+                if ([string]$row.unit -in @('kom', 'komad')) {
+                    $row.stock = [long][Math]::Round([double]$row.stock, 0, [System.MidpointRounding]::AwayFromZero)
+                }
+            }
+            $headers = @('sku', 'description', 'unit', 'category', 'row_code', 'shelf_code', 'level_code', 'stock')
+            $quotedColumns = @('sku', 'description', 'unit', 'category', 'row_code', 'shelf_code', 'level_code')
+            if ($exportAllWarehouses) {
+                $headers = @('warehouse') + $headers
+                $quotedColumns = @('warehouse') + $quotedColumns
+            }
+            Write-Csv $response "stanje-$safeName.csv" $headers $rows $quotedColumns
         }
         else {
             $fromDate = [string]$request.QueryString['from']

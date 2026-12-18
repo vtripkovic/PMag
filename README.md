@@ -4,6 +4,8 @@ Lokalna web aplikacija za evidenciju više magacina. Radi na Windows računaru u
 
 ## Pokretanje
 
+- Opcionalno, pokretanje Magacina pri prijavi na Windows računar omogući pokretanjem `Start-Magacin-Auto.ps1`. Skripta dodaje ili koristi Windows stavku pokretanja koja skriveno pokreće lokalni server i otvara aplikaciju u podrazumevanom pregledaču.
+
 1. Pokreni `Start-Magacin.ps1` u PowerShell-u.
 2. Ako se pojavi upozorenje Windows Defender Firewall-a, dozvoli pristup samo na privatnoj mreži.
 3. Prvi put otvori prikazanu `https://` adresu i unesi jednokratni kod iz PowerShell prozora da napraviš administratorski nalog.
@@ -37,7 +39,7 @@ Ako se prikaže upozorenje o sertifikatu, nemoj ga zaobilaziti; proveri da li je
 - U tabu „Trebovanje“ korisnik pretražuje delove po šifri ili opisu, ili ih dodaje skeniranjem QR koda. Unosi količine i obavezan broj radnog naloga, pa šalje zahtev magacioneru. Magacioner označava pripremljen zahtev kao spreman, može otkazati pojedinačni artikal ili celo trebovanje pre predaje, a nakon predaje potvrđuje preuzimanje; stanje se umanjuje i izlaz evidentira tek pri potvrdi predaje. Otkazane stavke ostaju vidljive u istoriji, a otkazivanje poslednje aktivne stavke zatvara trebovanje. Zahtevi mogu obuhvatiti artikle iz više magacina, a korisnik može pratiti njihov status.
 - Za zaduživanje alata napravi magacine tačnih naziva „Skladište alata“ i „Neispravan alat“. U tabu „Alat“ administrator dodaje alate i početne količine, a kroz akcije „Izmeni“ i „Obriši“ može da menja šifru i naziv ili ukloni alat iz aktivne evidencije. Brisanje nije moguće dok alat ima aktivno zaduženje; istorija zaduženja i promena ostaje sačuvana. Zaduženje traži izbor alata i količina, primaoca, lokaciju, posao i broj naloga. Količina se skida sa raspoloživog stanja. Alat se može vratiti u skladište ili prebaciti u „Neispravan alat“ direktno sa stanja ili iz aktivnog zaduženja. Stanje, zaduženja i promene prikazuju se u tabu „Alat“, nezavisno od običnih artikala.
 - „Promet i nalozi“ prikazuje podatke iz svih magacina podrazumevano; izborom magacina možeš suziti prikaz. Predata trebovanja prikazana su u posebnoj tabeli, a otkazana u prometu sa tipom „Otkazano“; obe vrste se uklanjaju iz administratorskog pregleda trebovanja. Klikom na datum i vreme u istoriji otvaraju se detalji prometa, prijema, naloga ili trebovanja. Izvoz prometa prati isti izbor.
-- CSV izvoz stanja obuhvata trenutno izabrani magacin. Izvoz prometa prati izbor na strani „Promet i nalozi“ i podržava izbor početnog i/ili krajnjeg datuma; izabrani dani su uključeni u rezultat.
+- CSV izvoz stanja obuhvata trenutno izabrani magacin ili sve magacine; izvoz svih magacina uključuje kolonu sa nazivom magacina. Količine za merne jedinice „kom“ i „komad“ izvoze se kao celi brojevi. Izvoz prometa prati izbor na strani „Promet i nalozi“ ili „Podešavanja“ i podržava izbor početnog i/ili krajnjeg datuma; izabrani dani su uključeni u rezultat.
 - U „Podešavanja“ → „Uvoz artikala iz CSV-a“ izaberi UTF-8 CSV sa zaglavljem `sifra,magacin,vrsta,opis` (podržani su i engleski nazivi kolona `sku,warehouse,category,description`). Zarez i tačka-zarez se prepoznaju automatski; polja u navodnicima mogu sadržati separator. Nepoznati magacini i vrste se kreiraju. Postojeće šifre se preskaču bez izmene artikla, a rezultat prikazuje duplikate i neispravne redove.
 
 ## Korisnički nalozi
