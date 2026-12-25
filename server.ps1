@@ -551,6 +551,23 @@ CREATE TABLE IF NOT EXISTS order_lines (
     quantity REAL NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (order_id, item_id)
 );
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_number TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+    order_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    sku TEXT NOT NULL,
+    description TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    warehouse_name TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (order_id, item_id)
+);
 CREATE TABLE IF NOT EXISTS requisitions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     work_order_number TEXT NOT NULL,
@@ -1726,7 +1743,7 @@ function Invoke-Api($Context) {
         try {
             foreach ($key in $lines.Keys) {
                 $itemId = [int]$key
-                $item = Get-QueryRows ((Get-StockSql "WHERE i.id = $itemId"))
+                $item = Get-QueryRows (Get-StockSql "WHERE i.id = $itemId")
                 if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Item #$itemId not found in any warehouse.") }
                 if ((ConvertTo-StockDecimal $item[0].stock) -lt (ConvertTo-StockDecimal $lines[$key])) { throw [System.ArgumentException]::new("Insufficient stock for $($item[0].sku). Available: $($item[0].stock).") }
                 $orderItems[$key] = $item[0]
@@ -1752,6 +1769,79 @@ function Invoke-Api($Context) {
             throw
         }
         Write-Json $response 201 @{ id = $orderId; workOrderNumber = $workOrderNumber; createdAt = $now }
+        return
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/purchase-orders') {
+        if (-not (Test-AdminSession $request)) { throw [System.ArgumentException]::new('Kreiranje naloga za porudžbinu dostupno je samo administratoru.') }
+        $body = Get-RequestBody $request
+        if ($null -eq $body.items) { throw [System.ArgumentException]::new('Nalog mora da sadrži najmanje jedan artikal.') }
+        $lines = @{}
+        $purchaseOrderItems = @{}
+        foreach ($line in $body.items) {
+            $itemId = Get-BodyNumber $line 'itemId'
+            $item = Get-QueryRows (Get-StockSql "WHERE i.id = $itemId" -IncludeWarehouse)
+            if ($item.Count -ne 1) { throw [System.ArgumentException]::new("Artikal #$itemId nije pronađen.") }
+            $unit = [string]$item[0].unit
+            $minimumQuantity = if ($unit -eq 'kom') { [decimal]1 } else { [decimal]0.1 }
+            $quantity = Get-BodyQuantity $line 'quantity' $minimumQuantity $unit
+            if ($lines.ContainsKey([string]$itemId)) { throw [System.ArgumentException]::new('Svaki artikal može biti naveden samo jednom u nalogu.') }
+            $lines[[string]$itemId] = $quantity
+            $purchaseOrderItems[[string]$itemId] = $item[0]
+        }
+        if ($lines.Count -lt 1 -or $lines.Count -gt 200) { throw [System.ArgumentException]::new('Nalog mora sadržati od 1 do 200 različitih artikala.') }
+        $now = [DateTimeOffset]::UtcNow.ToString('o')
+        $orderNumber = [DateTime]::Now.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+        $sessionUser = Get-CurrentSessionUser $request
+        $createdBy = [string]$sessionUser.username
+        [WarehouseSqlite]::Execute('BEGIN IMMEDIATE;')
+        try {
+            [WarehouseSqlite]::Execute("INSERT INTO purchase_orders (order_number, created_by, created_at) VALUES ($(Get-SqlValue $orderNumber), $(Get-SqlValue $createdBy), $(Get-SqlValue $now));")
+            $purchaseOrderId = [WarehouseSqlite]::LastInsertId()
+            foreach ($key in $lines.Keys) {
+                $itemId = [int]$key
+                $item = $purchaseOrderItems[$key]
+                $locationParts = New-Object System.Collections.Generic.List[string]
+                foreach ($part in @([string]$item.row_code, [string]$item.shelf_code, [string]$item.level_code)) {
+                    if (-not [string]::IsNullOrWhiteSpace($part)) { $locationParts.Add($part) }
+                }
+                $location = [string]::Join(' / ', $locationParts.ToArray())
+                $quantity = ConvertTo-StockDecimal $lines[$key]
+                [WarehouseSqlite]::Execute("INSERT INTO purchase_order_lines (order_id, item_id, sku, description, unit, warehouse_name, location, quantity) VALUES ($purchaseOrderId, $itemId, $(Get-SqlValue $item.sku), $(Get-SqlValue $item.description), $(Get-SqlValue $item.unit), $(Get-SqlValue $item.warehouse), $(Get-SqlValue $location), $(Get-SqlNumber $quantity));")
+            }
+            [WarehouseSqlite]::Execute('COMMIT;')
+        }
+        catch {
+            try { [WarehouseSqlite]::Execute('ROLLBACK;') }
+            catch { Write-Host "Purchase order rollback failed: $($_.Exception.Message)" -ForegroundColor Red }
+            throw
+        }
+        Write-Json $response 201 @{ order = @{ id = $purchaseOrderId; order_number = $orderNumber; created_by = $createdBy; created_at = $now; line_count = $lines.Count } }
+        return
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/purchase-orders') {
+        if (-not (Test-AdminSession $request)) { throw [System.ArgumentException]::new('Pregled naloga za porudžbinu dostupan je samo administratoru.') }
+        $orders = Get-QueryRows 'SELECT id, order_number, created_by, created_at, (SELECT COUNT(*) FROM purchase_order_lines pol WHERE pol.order_id = po.id) AS line_count FROM purchase_orders po ORDER BY id DESC'
+        $orderedItemIds = Get-QueryRows "SELECT DISTINCT pol.item_id FROM purchase_order_lines pol JOIN purchase_orders po ON po.id = pol.order_id WHERE NOT EXISTS (SELECT 1 FROM movements m WHERE m.item_id = pol.item_id AND m.kind = 'IN' AND m.created_at > po.created_at)"
+        Write-Json $response 200 @{ orders = $orders; orderedItemIds = @($orderedItemIds | ForEach-Object { [int]$_.item_id }) }
+        return
+    }
+
+    if ($method -eq 'GET' -and $path -match '^/api/purchase-orders/([0-9]+)$') {
+        if (-not (Test-AdminSession $request)) { throw [System.ArgumentException]::new('Pregled naloga za porudžbinu dostupan je samo administratoru.') }
+        $purchaseOrderId = 0
+        if (-not [int]::TryParse($Matches[1], [ref]$purchaseOrderId) -or $purchaseOrderId -lt 1) {
+            Write-Json $response 400 @{ error = 'Broj naloga nije ispravan.' }
+            return
+        }
+        $purchaseOrder = Get-QueryRows "SELECT id, order_number, created_by, created_at FROM purchase_orders WHERE id = $purchaseOrderId"
+        if ($purchaseOrder.Count -ne 1) {
+            Write-Json $response 404 @{ error = 'Nalog za porudžbinu nije pronađen.' }
+            return
+        }
+        $lines = Get-QueryRows "SELECT item_id, sku, description, unit, warehouse_name, location, quantity FROM purchase_order_lines WHERE order_id = $purchaseOrderId ORDER BY sku COLLATE NOCASE"
+        Write-Json $response 200 @{ order = $purchaseOrder[0]; lines = $lines }
         return
     }
 

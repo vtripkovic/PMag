@@ -8,6 +8,12 @@
     items: [],
     movements: [],
     orders: [],
+    purchaseOrders: [],
+    purchaseOrderItemIds: [],
+    purchaseOrdersLoaded: false,
+    purchaseOrdersLoading: false,
+    purchaseOrdersRefreshPending: false,
+    purchaseOrdersError: '',
     requisitions: [],
     requisitionsLoaded: false,
     requisitionsLoading: false,
@@ -57,9 +63,12 @@
   const currentWarehouse = () => state.warehouses.find((warehouse) => String(warehouse.id) === String(state.warehouseId));
   const currentItems = () => state.items.filter((item) => String(item.warehouse_id) === String(state.warehouseId));
   const receiptItems = () => state.receiptAllWarehouses ? state.items : currentItems();
-  const belowMinimumItems = (items = receiptItems()) => items
-    .filter((item) => number(item.stock) < number(item.minimum_stock))
+  const belowMinimumItems = (items = receiptItems()) => {
+    const orderedItemIds = new Set(state.purchaseOrderItemIds.map(String));
+    return items
+    .filter((item) => number(item.stock) < number(item.minimum_stock) && !orderedItemIds.has(String(item.id)))
     .sort((a, b) => warehouseNameOf(a).localeCompare(warehouseNameOf(b), 'sr') || String(a.sku).localeCompare(String(b.sku), 'sr'));
+  };
   const stockedItems = () => state.items.filter((item) => number(item.stock) > 0);
   const inventoryItems = () => state.inventoryAllWarehouses ? state.items : currentItems();
   const warehouseNameOf = (item) => state.warehouses.find((warehouse) => String(warehouse.id) === String(item.warehouse_id))?.name || 'Nepoznat magacin';
@@ -73,7 +82,7 @@
     state.toastTimer = window.setTimeout(() => toast.classList.remove('show'), 3400);
   }
 
-  function createPurchaseOrder() {
+  async function createPurchaseOrder() {
     const items = belowMinimumItems();
     if (!items.length) return;
     const quantities = new Map(Array.from(document.querySelectorAll('[data-purchase-quantity]'), (input) => [
@@ -87,16 +96,38 @@
       $(`[data-purchase-quantity="${invalidItem.id}"]`)?.focus();
       return;
     }
-    printPurchaseOrder(orderItems);
+    const button = $('#create-purchase-order');
+    button.disabled = true;
+    try {
+      const result = await api('/api/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: orderItems.map((item) => ({ itemId: item.id, quantity: item.purchase_quantity }))
+        })
+      });
+      state.purchaseOrders.unshift(result.order);
+      state.purchaseOrderItemIds = Array.from(new Set([
+        ...state.purchaseOrderItemIds.map(String),
+        ...orderItems.map((item) => String(item.id))
+      ]));
+      state.purchaseOrdersLoaded = true;
+      state.purchaseOrdersError = '';
+      renderPage();
+      printPurchaseOrder(orderItems, result.order.order_number);
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
   }
 
-  function printPurchaseOrder(items) {
+  function printPurchaseOrder(items, orderNumber) {
     const root = $('#print-root');
     if (!root || !items.length) return;
     try {
       const date = new Intl.DateTimeFormat('sr-RS', { dateStyle: 'long' }).format(new Date());
-      const rows = items.map((item) => `<tr><td>${esc(item.sku)}</td><td>${esc(item.description)}<small>${esc(locationOf(item))}</small></td><td>${esc(warehouseNameOf(item))}</td><td>${esc(item.stock)} ${esc(item.unit || 'kom')}</td><td>${esc(item.minimum_stock)} ${esc(item.unit || 'kom')}</td><td>${esc(item.purchase_quantity)} ${esc(item.unit || 'kom')}</td></tr>`).join('');
-      root.innerHTML = `<article class="purchase-order-print"><header><p class="eyebrow">MAGACIN</p><h1>Nalog za porudžbinu artikala</h1><p>Datum: ${esc(date)}</p><p>Dobavljač: __________________________________</p></header>
+      const rows = items.map((item) => `<tr><td>${esc(item.sku)}</td><td>${esc(item.description)}<small>${esc(locationOf(item))}</small></td><td>${esc(warehouseNameOf(item))}</td><td>${esc(formatQuantity(item.stock, item.unit))} ${esc(item.unit || 'kom')}</td><td>${esc(formatQuantity(item.minimum_stock, item.unit))} ${esc(item.unit || 'kom')}</td><td>${esc(formatQuantity(item.purchase_quantity, item.unit))} ${esc(item.unit || 'kom')}</td></tr>`).join('');
+      root.innerHTML = `<article class="purchase-order-print"><header><p class="eyebrow">MAGACIN</p><h1>Nalog za porudžbinu artikala</h1><p>Broj naloga: ${esc(orderNumber)}</p><p>Datum: ${esc(date)}</p><p>Dobavljač: __________________________________</p></header>
         <table><thead><tr><th>ŠIFRA</th><th>ARTIKAL</th><th>MAGACIN</th><th>STANJE</th><th>MINIMUM</th><th>ZA PORUČIVANJE</th></tr></thead><tbody>${rows}</tbody></table></article>`;
       window.print();
     } catch (error) {
@@ -284,6 +315,33 @@
     }
   }
 
+  async function loadPurchaseOrders(force = false) {
+    if (state.purchaseOrdersLoading) {
+      if (force) state.purchaseOrdersRefreshPending = true;
+      return;
+    }
+    if (state.purchaseOrdersLoaded && !force) return;
+    state.purchaseOrdersLoading = true;
+    state.purchaseOrdersError = '';
+    try {
+      const data = await api('/api/purchase-orders');
+      state.purchaseOrders = data.orders || [];
+      state.purchaseOrderItemIds = (data.orderedItemIds || []).map(String);
+      state.purchaseOrdersLoaded = true;
+      if (state.page === 'prijem') renderPage();
+    } catch (error) {
+      state.purchaseOrdersError = error.message;
+      if (state.page === 'prijem') renderPage();
+      else showToast(error.message, true);
+    } finally {
+      state.purchaseOrdersLoading = false;
+      if (state.purchaseOrdersRefreshPending) {
+        state.purchaseOrdersRefreshPending = false;
+        loadPurchaseOrders(true);
+      }
+    }
+  }
+
   async function loadNotifications() {
     if (state.role !== 'admin') return;
     try {
@@ -399,6 +457,10 @@
       content.innerHTML = noWarehouseTemplate();
       bindWarehouseForm();
       return;
+    }
+    if (state.page === 'prijem' && state.role === 'admin'
+      && !state.purchaseOrdersLoaded && !state.purchaseOrdersLoading && !state.purchaseOrdersError) {
+      loadPurchaseOrders();
     }
     const pages = {
       pregled: renderDashboard,
@@ -535,7 +597,7 @@
   function renderReceipt() {
     const items = receiptItems();
     const scope = state.receiptAllWarehouses ? 'svih magacina' : currentWarehouse()?.name || 'magacin';
-    const lowItems = belowMinimumItems(items);
+    const lowItems = state.purchaseOrdersLoaded ? belowMinimumItems(items) : [];
     return `<div class="page-heading"><div><h2>Evidentiraj ulaz robe</h2><p>Odaberi artikal iz ${esc(scope)} i ručno unesi primljenu količinu. Datum i vreme beleže se automatski.</p></div></div>
       <div class="form-layout"><form id="receipt-form" class="form-card">
         <h3>Novi prijem</h3><p>Prijem će odmah povećati stanje izabranog artikla.</p>
@@ -549,9 +611,14 @@
           <div class="field-full form-actions"><button class="button button-primary" type="submit" ${items.length ? '' : 'disabled'}>Potvrdi prijem</button></div>
         </div>
       </form><div class="scan-instructions"><strong>Kako evidentirati prijem?</strong><br>Pretraži artikle po šifri ili opisu, izaberi rezultat i unesi količinu. Ako artikla nema u evidenciji, prvo ga dodaj u odeljku „Stanje zaliha“. Sva zaduženja ostaju zabeležena u istoriji.</div></div>
-      <section class="form-card purchase-order-card"><div class="purchase-order-heading"><div><h3>Artikli ispod minimalne količine</h3><p>Predložena porudžbina dopunjava stanje do minimuma; možeš izmeniti količinu pre štampe.</p></div><span class="muted">${lowItems.length} artikala</span></div>
-        ${purchaseOrderTable(lowItems)}
+      <section class="form-card purchase-order-card"><div class="purchase-order-heading"><div><h3>Artikli ispod minimalne količine</h3><p>Predložena porudžbina dopunjava stanje do minimuma; možeš izmeniti količinu pre štampe.</p></div><span class="muted">${state.purchaseOrdersLoaded ? `${lowItems.length} artikala` : 'Učitavanje…'}</span></div>
+        ${state.purchaseOrdersLoaded ? purchaseOrderTable(lowItems) : state.purchaseOrdersError
+          ? `<div class="empty-state"><strong>Nalozi nisu učitani</strong>${esc(state.purchaseOrdersError)}<button class="text-button" type="button" data-reload-purchase-orders>Pokušaj ponovo</button></div>`
+          : emptyState('Učitavanje naloga', 'Lista artikala biće prikazana kada se učitaju prethodne porudžbine.')}
         <div class="form-actions"><button class="button button-primary" id="create-purchase-order" type="button" ${lowItems.length ? '' : 'disabled'}>Kreiraj nalog za porudžbinu</button></div>
+      </section>
+      <section class="form-card purchase-order-card"><div class="purchase-order-heading"><div><h3>Sačuvani nalozi za porudžbinu</h3><p>Izaberi broj naloga da pogledaš poručene artikle.</p></div></div>
+        ${state.purchaseOrdersLoaded ? purchaseOrdersTable() : emptyState('Učitavanje naloga', 'Sačuvani nalozi biće prikazani nakon učitavanja.')}
       </section>`;
   }
 
@@ -562,9 +629,30 @@
         const isCount = (item.unit || 'kom') === 'kom';
         const deficit = number(item.minimum_stock) - number(item.stock);
         const suggestedQuantity = isCount ? Math.max(1, Math.ceil(deficit)) : roundQuantity(Math.max(0.1, deficit));
-        return `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)} · ${esc(locationOf(item))}</span></td>${state.receiptAllWarehouses ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(item.stock)} ${esc(item.unit || 'kom')}</td><td>${esc(item.minimum_stock)} ${esc(item.unit || 'kom')}</td><td><input data-purchase-quantity="${esc(item.id)}" type="number" min="${isCount ? '1' : '0.1'}" step="${isCount ? '1' : '0.1'}" inputmode="${isCount ? 'numeric' : 'decimal'}" value="${suggestedQuantity}" aria-label="Količina za poručivanje za ${esc(item.sku)}"></td></tr>`;
+        return `<tr><td><span class="sku">${esc(item.sku)}</span><span class="item-description">${esc(item.description)} · ${esc(locationOf(item))}</span></td>${state.receiptAllWarehouses ? `<td>${esc(warehouseNameOf(item))}</td>` : ''}<td>${esc(formatQuantity(item.stock, item.unit))} ${esc(item.unit || 'kom')}</td><td>${esc(formatQuantity(item.minimum_stock, item.unit))} ${esc(item.unit || 'kom')}</td><td><input data-purchase-quantity="${esc(item.id)}" type="number" min="${isCount ? '1' : '0.1'}" step="${isCount ? '1' : '0.1'}" inputmode="${isCount ? 'numeric' : 'decimal'}" value="${suggestedQuantity}" aria-label="Količina za poručivanje za ${esc(item.sku)}"></td></tr>`;
       }).join('')}
       </tbody></table></div>`;
+  }
+
+  function purchaseOrdersTable() {
+    if (!state.purchaseOrders.length) return emptyState('Nema sačuvanih naloga', 'Kreirani nalozi za porudžbinu biće prikazani ovde.');
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>BROJ NALOGA</th><th>DATUM I VREME</th><th>KREIRAO</th><th>ARTIKALA</th></tr></thead><tbody>
+      ${state.purchaseOrders.map((order) => `<tr><td><button class="history-date-button" type="button" data-purchase-order-detail="${esc(order.id)}">${esc(order.order_number)}</button></td><td>${formatDate(order.created_at)}</td><td>${esc(order.created_by)}</td><td>${esc(order.line_count)}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+
+  async function showPurchaseOrderDetail(orderId) {
+    try {
+      const result = await api(`/api/purchase-orders/${encodeURIComponent(orderId)}`);
+      const order = result.order;
+      const lines = result.lines.map((line) => `<tr><td><span class="sku">${esc(line.sku)}</span><span class="item-description">${esc(line.description)}</span></td><td>${esc(line.warehouse_name)}</td><td>${esc(line.location || '—')}</td><td>${esc(formatQuantity(line.quantity, line.unit))} ${esc(line.unit || 'kom')}</td></tr>`).join('');
+      showHistoryDetail(`Nalog za porudžbinu ${order.order_number}`, `<div class="history-details">
+        <p><strong>Datum i vreme:</strong> ${formatDate(order.created_at)}</p><p><strong>Kreirao:</strong> ${esc(order.created_by)}</p>
+        <h3>Artikli (${result.lines.length})</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>ARTIKAL</th><th>MAGACIN</th><th>LOKACIJA</th><th>KOLIČINA</th></tr></thead><tbody>${lines}</tbody></table></div>
+      </div>`);
+    } catch (error) {
+      showToast(error.message, true);
+    }
   }
 
   function receiptSearchResults(items) {
@@ -1172,6 +1260,13 @@
       const request = state.requisitions.find((entry) => String(entry.id) === button.dataset.historyRequisition);
       if (request) showRequisitionHistoryDetail(request);
     }));
+    document.querySelectorAll('[data-purchase-order-detail]').forEach((button) => button.addEventListener('click', () => {
+      showPurchaseOrderDetail(button.dataset.purchaseOrderDetail);
+    }));
+    document.querySelectorAll('[data-reload-purchase-orders]').forEach((button) => button.addEventListener('click', () => {
+      state.purchaseOrdersError = '';
+      renderPage();
+    }));
     $('#print-all-qr')?.addEventListener('click', () => printQrLabels(currentItems()));
     $('#print-all-warehouses-qr')?.addEventListener('click', () => printQrLabels(stockedItems()));
     bindToolEvents();
@@ -1676,6 +1771,7 @@
       form.reset();
       await refreshData();
       state.page = 'prijem';
+      await loadPurchaseOrders(true);
       showToast('Prijem robe je evidentiran.');
     } catch (error) { showToast(error.message, true); }
   }
